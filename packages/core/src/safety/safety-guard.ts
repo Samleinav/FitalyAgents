@@ -1,4 +1,5 @@
 import type {
+  ActionLimit,
   SafetyLevel,
   SafetyDecision,
   HumanProfile,
@@ -72,6 +73,11 @@ export interface ToolSafetyConfig {
   approval_channels?: ChannelConfig[]
   approval_strategy?: 'parallel' | 'sequential' | 'quorum'
   quorum?: QuorumConfig
+  /**
+   * The limit this tool is subject to. Without it, Core guesses it from the name: tools
+   * called `*payment*`, `*refund*` or `*discount*`.
+   */
+  limit?: ActionLimit
 }
 
 export interface SafetyGuardDeps {
@@ -155,7 +161,12 @@ export class SafetyGuard {
         ? { ...tool, safety: contextualSafety }
         : tool
 
-    const invalid = findInvalidInput(action, params, effectiveTool.safety === 'restricted')
+    const invalid = findInvalidInput(
+      action,
+      params,
+      effectiveTool.safety === 'restricted',
+      effectiveTool.limit,
+    )
     if (invalid) {
       return { allowed: false, reason: 'invalid_input', ...invalid }
     }

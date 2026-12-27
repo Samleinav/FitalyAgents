@@ -43,15 +43,16 @@ const AFTER_SI = words('por porfa gracias senor senora claro please')
  *
  * It matches whole words and is strict on purpose: a wrong "yes" moves money, while an
  * unclear answer only costs one more question. Covers Spanish and English.
+ *
+ * @param actionWords Words that repeat what was asked, such as "cancélela" when asking to
+ *   cancel. They neither accept nor refuse, so "sí, cancélela" is a yes.
  */
-export function readYesNo(text: string): YesNo {
+export function readYesNo(text: string, actionWords: string[] = []): YesNo {
   const lower = text.toLowerCase()
-  const tokens = lower
-    .replace(/\bsí/g, 'si_')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+  const repeated = new Set(actionWords.map((word) => withoutAccents(word.toLowerCase())))
+  const tokens = withoutAccents(lower.replace(/\bsí/g, 'si_'))
     .split(/[\s.,;:!¡¿?"'()]+/)
-    .filter(Boolean)
+    .filter((token) => token && !repeated.has(token))
   const plain = tokens.map((token) => (token === 'si_' ? 'si' : token))
 
   const has = (set: Set<string>) => plain.some((token) => set.has(token))
@@ -84,4 +85,8 @@ export function readYesNo(text: string): YesNo {
     )
   })
   return isConditional ? 'unclear' : 'yes'
+}
+
+function withoutAccents(text: string): string {
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
 }

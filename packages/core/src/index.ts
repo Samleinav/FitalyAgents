@@ -250,6 +250,7 @@ export type {
 // Safety Module (v2)
 export type {
   SafetyLevel,
+  ActionLimit,
   HumanRole,
   HumanProfile,
   ApprovalLimits,
@@ -293,6 +294,24 @@ export type { IApproverDirectory } from './safety/approver-directory.js'
 export { readYesNo } from './safety/affirmation.js'
 export type { YesNo } from './safety/affirmation.js'
 export type { ResumeSummary } from './safety/restricted-action-runner.js'
+export { ActionGateway } from './gateway/action-gateway.js'
+export type {
+  ActionGatewayDeps,
+  ApprovalAnswerProblem,
+  ConfirmationAnswer,
+  GatewayContext,
+  GatewayTool,
+} from './gateway/action-gateway.js'
+export { InMemoryActionStore } from './gateway/action-store.js'
+export type {
+  ActionDecision,
+  ActionRecord,
+  ActionRequest,
+  ActionState,
+  Actor,
+  DenialReason,
+  IActionStore,
+} from './gateway/action-store.js'
 
 // Tracing
 export type {

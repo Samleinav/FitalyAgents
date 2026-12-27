@@ -58,6 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `InMemoryApproverDirectory`, `InMemoryApprovalStore`, `InteractionAgent.resumePendingApprovals()`, `ApprovalOrchestrator.checkApprover()`, `readYesNo()`, y los eventos `bus:APPROVAL_RESPONSE_REJECTED` y `bus:APPROVAL_NEEDS_REVIEW`.
+- `ActionGateway`: una sola puerta para que cualquier agente pida acciones. Decide, pide confirmación o aprobación, ejecuta una sola vez y sobrevive a un reinicio. Ver `docs/GOVERNANCE.md`.
+- `limit` en la regla de un tool: dice qué dato se compara con qué límite de la persona. Antes solo se deducía del nombre en inglés del tool.
 - `examples/governance-safety`: demostración de todo lo anterior sin LLM ni claves.
 - Runbook de `Store Deploy Center` para operar el portal local de despliegue, presets, compose, logs y pantallas embebidas.
 - Controles de ciclo de vida LiveKit en config: `room_idle_timeout_ms`, `delete_room_on_idle` y `token_ttl`.

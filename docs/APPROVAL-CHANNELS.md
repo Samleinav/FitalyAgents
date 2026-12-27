@@ -157,6 +157,9 @@ await agent.resumePendingApprovals()
 
 A quorum starts again from zero after a restart. `apps/store-runtime` has a SQLite store to copy.
 
+Without `InteractionAgent`, use [`ActionGateway`](GOVERNANCE.md#one-door-actiongateway): it gives
+you a list of pending approvals and a direct call to answer them.
+
 ---
 
 ## Built-In Channels
