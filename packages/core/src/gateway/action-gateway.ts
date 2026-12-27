@@ -40,6 +40,8 @@ export interface GatewayTool extends Omit<ToolSafetyConfig, 'approval_channels'>
   check?(params: Params, actor: Actor): MaybePromise<string | null>
   /** What the person reads before confirming or approving. */
   describe?(params: Params, actor: Actor): MaybePromise<string>
+  /** Words that repeat the action in an answer: "cancélela" in "sí, cancélela". */
+  confirm_words?: string[]
   /** The level for this case, when it depends on the data. */
   resolveSafety?(params: Params, actor: Actor): MaybePromise<SafetyLevel>
 }
@@ -163,7 +165,7 @@ export class ActionGateway {
     if (!record) return { type: 'nothing_pending' }
     if (!isDeepStrictEqual(record.request.actor, input.actor)) return { type: 'not_requester' }
 
-    const answer = readYesNo(input.text)
+    const answer = readYesNo(input.text, this.tools.get(record.request.tool)?.confirm_words)
     if (isExpired(record)) return this.close(record, 'expired', 'The confirmation expired')
     if (answer === 'no') return this.close(record, 'cancelled', 'The person said no')
     if (answer !== 'yes') return { type: 'still_waiting', record }

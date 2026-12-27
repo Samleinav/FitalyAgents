@@ -46,6 +46,7 @@ function makeTools(ran: string[] = []): GatewayTool[] {
       required_role: 'manager',
       resolveSafety: ({ late }) => (late ? 'restricted' : 'protected'),
       describe: ({ code }) => `Cancel ${code}`,
+      confirm_words: ['cancélela', 'cancele'],
       run: run('booking_cancel'),
     },
     {
@@ -172,6 +173,17 @@ describe('ActionGateway', () => {
         record: { decision: { reason: 'cancelled' } },
       })
       expect(ran).toEqual([])
+    })
+
+    it('accepts a yes that repeats the action', async () => {
+      const { ask, say, ran } = open()
+      await ask('booking_cancel', { code: 'R1' })
+
+      expect(await say('cancélela')).toMatchObject({ type: 'still_waiting' })
+      expect(await say('sí, pero no la cancele hoy')).toMatchObject({ type: 'still_waiting' })
+      await say('Sí, cancélela por favor')
+
+      expect(ran).toHaveLength(1)
     })
 
     it('only listens to who asked, as they were identified', async () => {

@@ -592,6 +592,7 @@ What it guarantees:
 - One `request_key`, one action. Repeating it returns the same answer; using it for something else
   is denied.
 - Only a plain yes confirms, only from whoever asked, and the rules are checked again at that moment.
+  Use `confirm_words` for words that repeat the action, as in "yes, cancel it".
 - One pending confirmation per conversation: a new one replaces the old one.
 - An actor with `verified: false` is a customer, whatever name they give.
 - An approval counts only from a registered, verified person who may approve that action.
