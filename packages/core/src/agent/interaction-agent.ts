@@ -738,6 +738,7 @@ export class InteractionAgent {
       },
       timeout_ms: Math.max(120_000, totalWait(approvalChannels, strategy)),
       quorum: strategy === 'quorum' ? quorum : undefined,
+      limit: this.safetyGuard?.getToolConfig(toolDef.tool_id)?.limit,
     }
 
     // Notify via TTS that we're waiting for approval

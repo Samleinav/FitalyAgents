@@ -1,4 +1,10 @@
-import type { ApprovalRequest, HumanProfile, HumanRole, SafetyLevel } from './channels/types.js'
+import type {
+  ActionLimit,
+  ApprovalRequest,
+  HumanProfile,
+  HumanRole,
+  SafetyLevel,
+} from './channels/types.js'
 
 export const ROLE_RANK: Record<HumanRole, number> = {
   customer: 0,
@@ -13,15 +19,16 @@ export const ROLE_RANK: Record<HumanRole, number> = {
 }
 
 export interface InvalidInput {
-  field: 'amount' | 'percentage'
+  field: string
   message: string
 }
 
-/** The field a person's approval limit is compared against, when the action has one. */
-function limitedField(action: string): InvalidInput['field'] | null {
-  if (action.includes('payment') || action.includes('refund')) return 'amount'
-  if (action.includes('discount')) return 'percentage'
-  return null
+/** The limit of tools that do not declare one, guessed from their name. */
+function limitFromName(action: string): ActionLimit | undefined {
+  if (action.includes('payment')) return { field: 'amount', max: 'payment_max' }
+  if (action.includes('refund')) return { field: 'amount', max: 'refund_max' }
+  if (action.includes('discount')) return { field: 'percentage', max: 'discount_max_pct' }
+  return undefined
 }
 
 /**
@@ -34,12 +41,13 @@ export function findInvalidInput(
   action: string,
   params: Record<string, unknown>,
   requireLimitedField: boolean,
+  limit: ActionLimit | undefined = limitFromName(action),
 ): InvalidInput | null {
-  for (const field of ['amount', 'percentage'] as const) {
+  for (const field of new Set(['amount', 'percentage', ...(limit ? [limit.field] : [])])) {
     const value = params[field]
 
     if (value === undefined || value === null) {
-      if (requireLimitedField && field === limitedField(action)) {
+      if (requireLimitedField && field === limit?.field) {
         return { field, message: `"${field}" is required for ${action}` }
       }
       continue
@@ -67,11 +75,11 @@ export function hasPermission(
   person: HumanProfile,
   action: string,
   params: Record<string, unknown>,
-  tool: { safety: SafetyLevel; required_role?: HumanRole },
+  tool: { safety: SafetyLevel; required_role?: HumanRole; limit?: ActionLimit },
 ): boolean {
   // SAFE and STAGED tools don't require role checks
   if (tool.safety === 'safe' || tool.safety === 'staged') return true
-  if (findInvalidInput(action, params, true)) return false
+  if (findInvalidInput(action, params, true, tool.limit)) return false
 
   // Owner can always do everything
   if (person.role === 'owner') return true
@@ -79,6 +87,7 @@ export function hasPermission(
   const limits = person.approval_limits
   const hasRole = ROLE_RANK[person.role] >= ROLE_RANK[tool.required_role ?? 'manager']
 
+  if (tool.limit) return covers(limits[tool.limit.max], params[tool.limit.field])
   if (action.includes('payment')) return covers(limits.payment_max, params.amount)
   if (action.includes('refund')) return covers(limits.refund_max, params.amount)
   if (action.includes('discount')) {
@@ -101,6 +110,7 @@ export function canApprove(person: HumanProfile, request: ApprovalRequest): bool
   return hasPermission(person, request.action, params ?? {}, {
     safety: 'restricted',
     required_role: request.required_role,
+    limit: request.limit,
   })
 }
 

@@ -35,6 +35,13 @@ export interface ApprovalLimits {
   can_adjust_inventory?: boolean
 }
 
+/** Which value of an action is compared against which of the person's limits. */
+export interface ActionLimit {
+  /** The parameter that holds the value, such as `amount`. */
+  field: string
+  max: 'payment_max' | 'refund_max' | 'discount_max_pct'
+}
+
 export interface HumanProfile {
   id: string
   name: string
@@ -77,6 +84,8 @@ export interface ApprovalRequest {
   params?: Record<string, unknown>
   /** Who asked for the action. They can never approve it. */
   requester_id?: string
+  /** The limit the approver must cover. */
+  limit?: ActionLimit
 }
 
 export interface ApprovalResponse {
@@ -145,7 +154,7 @@ export type SafetyDecision =
   | {
       allowed: false
       reason: 'invalid_input'
-      field: 'amount' | 'percentage'
+      field: string
       message: string
     }
   | {

@@ -76,6 +76,23 @@ const toolConfigs: ToolSafetyConfig[] = [
 ]
 ```
 
+### Limits
+
+Core knows which limit applies to tools called `*payment*`, `*refund*` or `*discount*`. For any
+other name, say it yourself:
+
+```typescript
+{
+  name: 'cobro_devolver',
+  safety: 'restricted',
+  required_role: 'manager',
+  limit: { field: 'monto', max: 'refund_max' },
+}
+```
+
+`max` is `payment_max`, `refund_max` or `discount_max_pct` of whoever asks or approves. The field
+must be a non-negative number, or the action is denied.
+
 ### Using SafetyGuard
 
 ```typescript
@@ -528,6 +545,62 @@ bus:AGENT_ERROR              {agent_id, channel, error, payload?, timestamp}
 ```
 
 `StreamAgent` emits `bus:AGENT_ERROR` whenever `onEvent()` throws, so failures are observable instead of being silently swallowed.
+
+---
+
+## One Door: ActionGateway
+
+`ActionGateway` puts the three layers behind one call, for agents that do not use
+`InteractionAgent`: a chat, an API, an MCP server. Register each tool with its rule and its code,
+and ask for everything through `request()`.
+
+```typescript
+import { ActionGateway } from 'fitalyagents'
+
+const gateway = new ActionGateway({
+  directory: approverDirectory,
+  tools: [
+    {
+      name: 'booking_cancel',
+      safety: 'protected',
+      required_role: 'manager',
+      check: async ({ code }) => ((await hotel.find(code)) ? null : 'No such booking'),
+      resolveSafety: async ({ code }) => ((await hotel.isLate(code)) ? 'restricted' : 'protected'),
+      describe: ({ code }) => `Cancel booking ${code}`,
+      run: ({ code }, { request_key }) => hotel.cancel(code, request_key),
+    },
+  ],
+  onSettled: (record) => tellWhoeverAsked(record),
+})
+await gateway.resume()
+```
+
+`request()` never waits for a person. It returns one of:
+
+| `decision`           | What to do                                                                        |
+| -------------------- | --------------------------------------------------------------------------------- |
+| `executed`           | It ran. `result` has the answer of the tool                                       |
+| `failed`             | The tool threw. It is not retried                                                 |
+| `needs_confirmation` | Show `prompt`, and pass the reply to `answerConfirmation()`                       |
+| `needs_approval`     | Say that somebody must approve it. `onSettled` is called when it ends             |
+| `denied`             | Nothing ran. `reason` says why                                                    |
+| `in_progress`        | The same request is running right now                                             |
+| `needs_review`       | It was cut off half way. A person must check whether it happened; it won't re-run |
+
+What it guarantees:
+
+- One `request_key`, one action. Repeating it returns the same answer; using it for something else
+  is denied.
+- Only a plain yes confirms, only from whoever asked, and the rules are checked again at that moment.
+- One pending confirmation per conversation: a new one replaces the old one.
+- An actor with `verified: false` is a customer, whatever name they give.
+- An approval counts only from a registered, verified person who may approve that action.
+
+The channel proves who the actor is, so `verified` must never come from the model or from the text
+of a message.
+
+Both stores default to memory. Implement `IActionStore` and `IApprovalStore` over your database and
+call `resume()` at startup to keep confirmations and approvals across restarts.
 
 ---
 
