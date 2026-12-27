@@ -586,9 +586,12 @@ describe('NodeDispatcher', () => {
       return toolMap[intentId] ?? null
     }
 
-    const speculativeExecutor: SpeculativeExecutor = async (intentId, sessionId) => {
+    const speculativeExecutor: SpeculativeExecutor = async (intentId, sessionId, text) => {
       executorCalls.push({ intentId, sessionId })
-      return { results: [{ name: 'Nike Air Max', price: 120 }] }
+      return {
+        params: { query: text },
+        result: { results: [{ name: 'Nike Air Max', price: 120 }] },
+      }
     }
 
     beforeEach(async () => {
@@ -675,6 +678,8 @@ describe('NodeDispatcher', () => {
       expect(cached!.type).toBe('tool_result')
       if (cached!.type === 'tool_result') {
         expect(cached!.result).toEqual({ results: [{ name: 'Nike Air Max', price: 120 }] })
+        // Without the data it ran with, the agent could not tell whether to reuse it
+        expect(cached!.params).toEqual({ query: 'find shoes' })
       }
 
       // SPECULATIVE_HIT event should be published

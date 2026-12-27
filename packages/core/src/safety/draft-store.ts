@@ -16,6 +16,8 @@ export interface Draft {
   status: DraftStatus
   items: Record<string, unknown>
   total?: number
+  /** Who asked for it. When known, only they can confirm it. */
+  requested_by?: string
   ttl_seconds: number
   history: DraftHistoryEntry[]
   created_at: number
@@ -26,6 +28,7 @@ export interface DraftInput {
   intent_id: string
   items: Record<string, unknown>
   total?: number
+  requested_by?: string
   ttl_seconds?: number
 }
 
@@ -87,6 +90,7 @@ export class InMemoryDraftStore implements IDraftStore {
       status: 'draft',
       items: { ...input.items },
       total: input.total,
+      requested_by: input.requested_by,
       ttl_seconds: ttl,
       history: [],
       created_at: Date.now(),

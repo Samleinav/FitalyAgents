@@ -55,7 +55,17 @@ export interface SpeculativeToolMeta {
  * Callback to execute a SAFE tool speculatively.
  * Returns the tool result (or throws on failure).
  */
-export type SpeculativeExecutor = (intentId: string, sessionId: string) => Promise<unknown>
+export type SpeculativeExecutor = (
+  intentId: string,
+  sessionId: string,
+  text: string,
+) => Promise<SpeculativeExecution>
+
+export interface SpeculativeExecution {
+  /** The data the tool ran with. The result is reused only when the LLM asks for the same. */
+  params: unknown
+  result: unknown
+}
 
 /**
  * Resolves an intent_id to its tool metadata (safety level, tool_id).
@@ -412,14 +422,14 @@ export class NodeDispatcher {
     const toolMeta = this.intentToolResolver?.(result.intent_id)
     if (!toolMeta) return
 
-    await this.speculate(event.session_id, result.intent_id, toolMeta, result.confidence)
+    await this.speculate(event, result.intent_id, toolMeta, result.confidence)
   }
 
   /**
    * Execute speculative action based on safety level.
    */
   private async speculate(
-    sessionId: string,
+    { session_id: sessionId, text }: SpeechPartialEvent,
     intentId: string,
     toolMeta: SpeculativeToolMeta,
     confidence: number,
@@ -431,8 +441,8 @@ export class NodeDispatcher {
         // Pre-execute the tool
         if (!this.speculativeExecutor) return
         try {
-          const toolResult = await this.speculativeExecutor(intentId, sessionId)
-          this.speculativeCache.set(sessionId, intentId, toolResult, this.speculativeTtlMs)
+          const { params, result } = await this.speculativeExecutor(intentId, sessionId, text)
+          this.speculativeCache.set(sessionId, intentId, result, this.speculativeTtlMs, params)
 
           // Notify the bus that we have a speculative result
           await this.bus.publish('bus:SPECULATIVE_HIT', {

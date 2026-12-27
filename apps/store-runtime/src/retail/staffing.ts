@@ -1,3 +1,4 @@
+import { findInvalidInput } from 'fitalyagents'
 import type { ApprovalLimitsConfig } from '../config/approval-limits.js'
 import type { StoreConfig } from '../config/schema.js'
 
@@ -108,32 +109,34 @@ export function canEmployeeApproveRetailAction(
   input: RetailApprovalCheckInput,
   policies: StoreConfig['policies'],
 ): boolean {
+  const { action, amount, percentage } = input
+  if (findInvalidInput(action, { amount, percentage }, true)) {
+    return false
+  }
+
   const limits = employee.approval_limits ?? {}
 
   if (employee.role === 'owner') {
     return true
   }
 
-  if (input.action.includes('refund')) {
-    return (limits.refund_max ?? 0) >= (input.amount ?? 0)
+  if (action.includes('refund')) {
+    return covers(limits.refund_max, amount)
   }
 
-  if (input.action.includes('discount')) {
-    return (
-      hasRoleAuthority(employee.role, 'manager') &&
-      (limits.discount_max_pct ?? 0) >= (input.percentage ?? 0)
-    )
+  if (action.includes('discount')) {
+    return hasRoleAuthority(employee.role, 'manager') && covers(limits.discount_max_pct, percentage)
   }
 
-  if (input.action.includes('price_override')) {
+  if (action.includes('price_override')) {
     return (
       hasRoleAuthority(employee.role, policies.price_override_requires_role) &&
       limits.can_override_price === true
     )
   }
 
-  if (input.action.includes('payment')) {
-    return (limits.payment_max ?? 0) >= (input.amount ?? 0)
+  if (action.includes('payment')) {
+    return covers(limits.payment_max, amount)
   }
 
   return false
@@ -191,6 +194,11 @@ function mergeApprovalLimits(
     ...(base ?? {}),
     ...(override ?? {}),
   }
+}
+
+/** No assigned limit means no permission. */
+function covers(limit: number | undefined, value: number | undefined): boolean {
+  return limit !== undefined && value !== undefined && value <= limit
 }
 
 function hasRoleAuthority(

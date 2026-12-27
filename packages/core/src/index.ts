@@ -35,6 +35,8 @@ export type {
   ApprovalExternalRequestEvent,
   ApprovalExternalResponseEvent,
   ApprovalResolvedEvent,
+  ApprovalResponseRejectedEvent,
+  ApprovalNeedsReviewEvent,
   HumanPresenceStatus,
   HumanPresenceChanged,
   OrderQueuedNoApprover,
@@ -90,6 +92,8 @@ export {
   ApprovalExternalRequestEventSchema,
   ApprovalExternalResponseEventSchema,
   ApprovalResolvedEventSchema,
+  ApprovalResponseRejectedEventSchema,
+  ApprovalNeedsReviewEventSchema,
   HumanPresenceStatusSchema,
   HumanPresenceChangedSchema,
   OrderQueuedNoApproverSchema,
@@ -158,6 +162,7 @@ export type {
   LLMStreamChunk,
   InteractionToolDef,
   IToolExecutor,
+  ToolExecutionContext,
   ISpeculativeCache,
   ToolCallResult,
   InteractionAgentDeps,
@@ -255,6 +260,7 @@ export type {
   QuorumConfig,
   ChannelConfig,
   IApprovalChannel,
+  AcceptResponse,
   SafetyDecision,
   ApprovalOrchestratorDeps,
 } from './safety/channels/types.js'
@@ -270,6 +276,8 @@ export type {
   SafetyGuardDeps,
   ToolSafetyConfig,
 } from './safety/safety-guard.js'
+export { canApprove, findInvalidInput } from './safety/permission-rules.js'
+export type { InvalidInput } from './safety/permission-rules.js'
 export { InMemoryDraftStore } from './safety/draft-store.js'
 export type { IDraftStore, Draft, DraftInput, DraftStatus } from './safety/draft-store.js'
 export { VoiceApprovalChannel } from './safety/channels/voice-channel.js'
@@ -277,6 +285,14 @@ export { WebhookApprovalChannel } from './safety/channels/webhook-channel.js'
 export { ExternalToolChannel } from './safety/channels/external-tool-channel.js'
 export type { ExternalToolChannelConfig } from './safety/channels/external-tool-channel.js'
 export { ApprovalOrchestrator } from './safety/approval-orchestrator.js'
+export type { ApproverProblem } from './safety/approval-orchestrator.js'
+export { InMemoryApprovalStore } from './safety/approval-store.js'
+export type { ApprovalState, IApprovalStore, StoredApproval } from './safety/approval-store.js'
+export { InMemoryApproverDirectory } from './safety/approver-directory.js'
+export type { IApproverDirectory } from './safety/approver-directory.js'
+export { readYesNo } from './safety/affirmation.js'
+export type { YesNo } from './safety/affirmation.js'
+export type { ResumeSummary } from './safety/restricted-action-runner.js'
 
 // Tracing
 export type {

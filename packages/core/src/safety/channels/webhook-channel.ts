@@ -1,5 +1,11 @@
 import type { IEventBus, Unsubscribe } from '../../types/index.js'
-import type { IApprovalChannel, ApprovalRequest, ApprovalResponse, HumanProfile } from './types.js'
+import type {
+  AcceptResponse,
+  IApprovalChannel,
+  ApprovalRequest,
+  ApprovalResponse,
+  HumanProfile,
+} from './types.js'
 
 /**
  * WebhookApprovalChannel — sends push notifications to the approver's app.
@@ -35,11 +41,16 @@ export class WebhookApprovalChannel implements IApprovalChannel {
       required_role: request.required_role,
       action: request.action,
       amount: request.amount,
+      params: request.params,
       session_id: request.session_id,
     })
   }
 
-  waitForResponse(request: ApprovalRequest, timeoutMs: number): Promise<ApprovalResponse | null> {
+  waitForResponse(
+    request: ApprovalRequest,
+    timeoutMs: number,
+    accept?: AcceptResponse,
+  ): Promise<ApprovalResponse | null> {
     return new Promise<ApprovalResponse | null>((resolve) => {
       const timer = setTimeout(() => {
         this.cleanup(request.id)
@@ -50,7 +61,7 @@ export class WebhookApprovalChannel implements IApprovalChannel {
         timer.unref()
       }
 
-      const unsub = this.bus.subscribe('bus:APPROVAL_WEBHOOK_RESPONSE', (data) => {
+      const unsub = this.bus.subscribe('bus:APPROVAL_WEBHOOK_RESPONSE', async (data) => {
         const event = data as {
           request_id: string
           approved: boolean
@@ -60,14 +71,17 @@ export class WebhookApprovalChannel implements IApprovalChannel {
 
         if (event.request_id !== request.id) return
 
-        this.cleanup(request.id)
-        resolve({
-          approved: event.approved,
+        const response: ApprovalResponse = {
+          approved: event.approved === true,
           approver_id: event.approver_id,
           channel_used: 'webhook',
           reason: event.reason,
           timestamp: Date.now(),
-        })
+        }
+        if (accept && !(await accept(response))) return
+
+        this.cleanup(request.id)
+        resolve(response)
       })
 
       this.activeWaits.set(request.id, { resolve, unsub, timer })

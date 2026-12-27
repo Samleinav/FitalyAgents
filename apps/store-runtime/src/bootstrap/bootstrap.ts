@@ -1,5 +1,6 @@
 import {
   AgentBundle,
+  ApprovalOrchestrator,
   InMemoryContextStore,
   InMemoryPresenceManager,
   InMemorySessionManager,
@@ -26,9 +27,9 @@ import { NodeDispatcher } from '@fitalyagents/dispatcher'
 import { buildAgents } from '../agents/build-agents.js'
 import { RetailKeywordClassifier } from '../agents/keyword-classifier.js'
 import { NoopFallbackAgent } from '../agents/noop-fallback-agent.js'
+import { buildApproverDirectory } from './approver-directory.js'
 import { buildApprovalChannels } from './build-approval-channels.js'
 import { buildMemoryScopeResolver } from './build-scope-resolver.js'
-import { PersistentApprovalOrchestrator } from './persistent-approval-orchestrator.js'
 import { PersistentDraftStore } from './persistent-draft-store.js'
 import { buildShutdown } from './shutdown.js'
 import { startSttBridge } from './stt-bridge.js'
@@ -87,12 +88,13 @@ export async function bootstrap(configPath: string): Promise<() => Promise<void>
   ttsStream.start()
 
   const approvalChannels = buildApprovalChannels(config, bus, repositories.webhooks)
-  const approvalOrchestrator = new PersistentApprovalOrchestrator({
+  const approverDirectory = buildApproverDirectory(repositories.employees, config.store.store_id)
+  const approvalOrchestrator = new ApprovalOrchestrator({
     bus,
     channelRegistry: approvalChannels,
     presenceManager,
+    approverDirectory,
     defaultTimeoutMs: 120_000,
-    repository: repositories.approvals,
   })
   approvalOrchestrator.start()
 
@@ -127,7 +129,7 @@ export async function bootstrap(configPath: string): Promise<() => Promise<void>
     })),
   })
 
-  const { agents, disposables } = buildAgents({
+  const { agents, interaction, disposables } = buildAgents({
     bus,
     llm,
     contextStore,
@@ -136,6 +138,8 @@ export async function bootstrap(configPath: string): Promise<() => Promise<void>
     safetyGuard,
     draftStore,
     approvalOrchestrator,
+    approvalStore: repositories.approvals,
+    approverDirectory,
     toolRegistry,
     ttsStream,
     sessionRepository: repositories.sessions,
@@ -152,6 +156,8 @@ export async function bootstrap(configPath: string): Promise<() => Promise<void>
   })
 
   await bundle.start()
+  // Before the server opens, so no answer arrives while nobody is listening
+  await interaction.resumePendingApprovals()
 
   const dispatcher = new NodeDispatcher({
     bus,
@@ -167,6 +173,7 @@ export async function bootstrap(configPath: string): Promise<() => Promise<void>
     bus,
     presenceManager,
     sessionManager,
+    approvalOrchestrator,
     repositories: {
       approvals: repositories.approvals,
       employees: repositories.employees,

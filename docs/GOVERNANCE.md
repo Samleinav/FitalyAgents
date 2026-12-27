@@ -265,7 +265,9 @@ A cashier can be given a higher `payment_max` than the default.
 
 The examples below use the retail aliases (`customer`, `cashier`, `manager`), but the same logic applies to `user`, `operator`, and `supervisor`.
 
-If the speaker already holds the required role and is within their limits, `SafetyGuard` returns `{ allowed: true, execute: true }` directly — no `ApprovalOrchestrator` needed.
+If the speaker already has the permission, `SafetyGuard` returns `{ allowed: true, execute: true }` directly — no `ApprovalOrchestrator` needed. For payments and refunds the permission is an assigned limit that covers the amount; see [Human Roles](HUMAN-ROLES.md#how-safetyguard-uses-roles).
+
+An amount or percentage that is text, negative or missing returns `{ allowed: false, reason: 'invalid_input', field, message }` for every role, and a tool with no safety rule is denied.
 
 ```
 refund_create, required_role: 'manager'
@@ -278,6 +280,8 @@ speaker = owner       → YES → always executes directly
 ```
 
 ### Permission matrix
+
+For `restricted` tools: what each role may do without asking anybody. A `protected` tool is confirmed by whoever asked for it.
 
 Columns below use the retail aliases. The equivalent generic levels are:
 `customer=user`, `staff=agent`, `cashier=operator`, `manager=supervisor`.
@@ -308,6 +312,7 @@ import {
   VoiceApprovalChannel,
   WebhookApprovalChannel,
   ExternalToolChannel,
+  InMemoryApproverDirectory,
 } from 'fitalyagents'
 
 const orchestrator = new ApprovalOrchestrator({
@@ -316,6 +321,8 @@ const orchestrator = new ApprovalOrchestrator({
     ['voice', new VoiceApprovalChannel({ bus, audioQueue })],
     ['webhook', new WebhookApprovalChannel({ bus })],
   ]),
+  // Who may answer, and what each person may approve
+  approverDirectory: new InMemoryApproverDirectory(employees),
   defaultTimeoutMs: 120_000,
 })
 
@@ -331,7 +338,7 @@ orchestrator.start()
 approval requests only to humans who are currently available and whose role
 satisfies the requested approval role. For example, an `owner` can cover a
 `manager` request. If no eligible approver is available, the request is queued
-with `bus:ORDER_QUEUED_NO_APPROVER` instead of blindly timing out.
+with `bus:ORDER_QUEUED_NO_APPROVER` until somebody arrives or `timeout_ms` runs out.
 
 ```typescript
 import { ApprovalOrchestrator, InMemoryPresenceManager } from 'fitalyagents'
@@ -372,7 +379,7 @@ new VoiceApprovalChannel({ bus, audioQueue })
 // Publishes bus:APPROVAL_VOICE_REQUEST
 // → AudioQueueService plays: "Maria, approve refund of $150 for order #4521?"
 // Listens to bus:SPEECH_FINAL where VoiceIdentifierAgent confirms speaker == approver
-// Detects: "yes", "approve", "ok" → approved / "no", "reject" → rejected
+// Detects a plain "yes, approve it" or "no, reject it". A mixed answer is asked again.
 ```
 
 Configuration: `{ type: 'voice', timeout_ms: 15_000 }`
@@ -509,7 +516,9 @@ bus:ORDER_QUEUED_NO_APPROVER {request_id, draft_id, session_id, required_role, q
 bus:SESSION_HANDOFF          {session_id, from_agent_id, to_human_id?, to_role, context_snapshot, conversation_summary, pending_draft?, memory_context?, timestamp}
 bus:SESSION_RESUMED          {session_id, resumed_by, resumed_by_role?, notes?, timestamp}
 bus:APPROVAL_VOICE_REQUEST   {request_id, draft_id, approver_id, prompt_text}
-bus:APPROVAL_WEBHOOK_REQUEST {request_id, draft_id, approver_id?, required_role, action, amount?, session_id}
+bus:APPROVAL_WEBHOOK_REQUEST {request_id, draft_id, approver_id?, required_role, action, amount?, params?, session_id}
+bus:APPROVAL_RESPONSE_REJECTED {request_id, session_id, approver_id, channel_used, reason, timestamp}
+bus:APPROVAL_NEEDS_REVIEW    {request_id, session_id, action, params?, timestamp}
 bus:APPROVAL_EXTERNAL_REQUEST  {request_id, draft_id, payload}
 bus:APPROVAL_EXTERNAL_RESPONSE {request_id, approved, approver_id, reason?}
 bus:APPROVAL_RESOLVED        {request_id, draft_id, session_id, approved, approver_id, approvers?, channel_used, strategy?, timestamp}

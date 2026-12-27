@@ -75,8 +75,11 @@ curl -X POST http://localhost:3456/approve \
 # Reject
 curl -X POST http://localhost:3456/reject \
   -H "Content-Type: application/json" \
-  -d '{ "request_id": "req_XXXX", "reason": "Amount too high" }'
+  -d '{ "request_id": "req_XXXX", "approver_id": "manager_001", "reason": "Amount too high" }'
 ```
+
+An answer only counts when it comes from somebody who may approve that action and amount. Try
+`"approver_id": "customer_001"`: the bridge answers `403` and the request stays pending.
 
 ---
 
@@ -91,7 +94,7 @@ curl -X POST http://localhost:3456/reject \
 | `GET /` | Approver web UI |
 | `GET /pending` | JSON list of pending approval requests |
 | `POST /approve` | `{ request_id, approver_id }` — approve and trigger action |
-| `POST /reject` | `{ request_id, reason? }` — reject and cancel action |
+| `POST /reject` | `{ request_id, approver_id, reason? }` — reject and cancel action |
 
 ### What an external system needs to implement
 
@@ -107,6 +110,9 @@ That's it. Any app — mobile, web, POS, or an existing authorization system —
 ```
 
 The external system never touches the event bus directly.
+
+The bridge trusts the `approver_id` it receives. In production, take it from the session of the
+person who is signed in to your app, never from the request body.
 
 ---
 

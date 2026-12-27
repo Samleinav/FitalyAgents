@@ -36,7 +36,7 @@ function createMockExecutor(results: Record<string, unknown> = {}): IToolExecuto
 }
 
 function createMockCache(
-  entries: Record<string, { type: string; result?: unknown; draftId?: string }> = {},
+  entries: Record<string, NonNullable<ReturnType<ISpeculativeCache['get']>>> = {},
 ): ISpeculativeCache {
   return {
     get: vi.fn((_sessionId: string, intentId: string) => entries[intentId] ?? null),
@@ -245,7 +245,11 @@ describe('InteractionAgent', () => {
     it('uses cached result from speculative cache', async () => {
       const executor = createMockExecutor()
       const cache = createMockCache({
-        product_search: { type: 'tool_result', result: { products: ['Cached Nike'] } },
+        product_search: {
+          type: 'tool_result',
+          result: { products: ['Cached Nike'] },
+          params: { query: 'Nike' },
+        },
       })
 
       const llm = createMockLLM([
@@ -295,11 +299,12 @@ describe('InteractionAgent', () => {
 
   describe('STAGED tool', () => {
     it('creates a draft and returns draft_ready', async () => {
+      const shirtLine = { product_id: 'shirt', quantity: 1, price: 20 }
       const bus = new InMemoryBus()
       const draftStore = new InMemoryDraftStore({ bus })
 
       const llm = createMockLLM([
-        { type: 'tool_call', id: 'tc_1', name: 'order_create', input: { items: ['shirt'] } },
+        { type: 'tool_call', id: 'tc_1', name: 'order_create', input: { items: [shirtLine] } },
         { type: 'end', stop_reason: 'tool_use' },
       ])
 
@@ -327,7 +332,11 @@ describe('InteractionAgent', () => {
       const bus = new InMemoryBus()
       const draftStore = new InMemoryDraftStore({ bus })
       const cache = createMockCache({
-        order_create: { type: 'draft_ref', draftId: 'pre_draft_001' },
+        order_create: {
+          type: 'draft_ref',
+          draftId: 'pre_draft_001',
+          params: { items: ['shirt'] },
+        },
       })
 
       const llm = createMockLLM([
@@ -503,6 +512,7 @@ describe('InteractionAgent', () => {
 
     it('uses the configured approval strategy from SafetyGuard decisions', async () => {
       const mockOrchestrator = {
+        canBeApproved: vi.fn().mockResolvedValue(true),
         orchestrate: vi.fn().mockResolvedValue({
           approved: true,
           approver_id: 'manager_1',
@@ -544,12 +554,12 @@ describe('InteractionAgent', () => {
         expect.any(Object),
         [{ type: 'webhook', timeout_ms: 30_000 }],
         'parallel',
-        expect.any(Object),
       )
     })
 
     it('passes quorum config from SafetyGuard to the approval request', async () => {
       const mockOrchestrator = {
+        canBeApproved: vi.fn().mockResolvedValue(true),
         orchestrate: vi.fn().mockResolvedValue({
           approved: true,
           approver_id: 'manager_1',
@@ -600,7 +610,6 @@ describe('InteractionAgent', () => {
         }),
         [{ type: 'webhook', timeout_ms: 30_000 }],
         'quorum',
-        expect.any(Object),
       )
     })
   })
@@ -631,6 +640,7 @@ describe('InteractionAgent', () => {
     it('sends TTS notification while waiting for approval', async () => {
       // Create a mock orchestrator that resolves immediately
       const mockOrchestrator = {
+        canBeApproved: vi.fn().mockResolvedValue(true),
         orchestrate: vi.fn().mockResolvedValue({ approved: true, reason: 'ok', channel: 'voice' }),
       }
 

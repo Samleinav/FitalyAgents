@@ -19,6 +19,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`InMemoryApprovalQueue`** migrado a `ApprovalOrchestrator` con canales configurables; `IApprovalQueue` se mantiene como re-export para backwards compat
 - Bus events eliminados: `bus:TASK_AVAILABLE`, `bus:DISPATCH_FALLBACK`, `bus:INTENT_UPDATED`
 - Channels eliminados: `queue:*:inbox`, `queue:*:outbox`
+- **Permisos y aprobaciones más estrictos** en `packages/core` (ver _Security_):
+  - Una respuesta de aprobación solo cuenta si viene de una persona registrada con permiso para esa acción y ese monto. Registra a tus empleados con `approverDirectory`; sin él, solo cuentan las personas presentes.
+  - `InteractionAgent` ejecuta el tool `restricted` cuando se aprueba. Si lo ejecutabas tú al recibir `bus:ORDER_APPROVED`, quítalo o se hará dos veces.
+  - `ToolCallResult` suma `{ type: 'denied' }`, y `pending_approval` ahora trae `status`. `SafetyDecision` suma `reason: 'invalid_input'`.
+  - `handleDraftFlow()` y `handleProtectedConfirm()` aceptan quién habla y pueden devolver `not_requester`.
+  - Un canal propio debe respetar el nuevo argumento `accept` de `waitForResponse()`.
+- `SpeculativeExecutor` (`@fitalyagents/dispatcher`) devuelve `{ params, result }` y recibe el texto. Un resultado adelantado sin `params` no se reutiliza.
+
+### Security
+
+- Un monto o porcentaje en texto, negativo o ausente ya no pasa como permitido.
+- Un tool sin regla de seguridad se niega. Antes se ejecutaba como `safe`.
+- Quien pide una acción no puede aprobarla.
+- Dos solicitudes hechas en el mismo instante ya no comparten identificador.
+- Una negativa por voz como "no es posible" ya no cuenta como un sí.
+- Una acción aprobada se ejecuta una sola vez. Con `approvalStore`, las aprobaciones pendientes sobreviven a un reinicio, y una acción que quedó a medias se marca para revisión en vez de repetirse.
+- Un resultado adelantado solo se reutiliza si el LLM pide los mismos datos.
+- Se quitó una clave escrita en `examples/agent-comparison`. Ahora se lee de `OPENROUTER_API_KEY`.
 
 ### Changed
 
@@ -39,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `InMemoryApproverDirectory`, `InMemoryApprovalStore`, `InteractionAgent.resumePendingApprovals()`, `ApprovalOrchestrator.checkApprover()`, `readYesNo()`, y los eventos `bus:APPROVAL_RESPONSE_REJECTED` y `bus:APPROVAL_NEEDS_REVIEW`.
+- `examples/governance-safety`: demostración de todo lo anterior sin LLM ni claves.
 - Runbook de `Store Deploy Center` para operar el portal local de despliegue, presets, compose, logs y pantallas embebidas.
 - Controles de ciclo de vida LiveKit en config: `room_idle_timeout_ms`, `delete_room_on_idle` y `token_ttl`.
 - New runnable framework examples under `examples/openai-agent`, `examples/langchain-agent`, and `examples/vercel-ai-sdk-agent`

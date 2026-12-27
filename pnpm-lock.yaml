@@ -259,6 +259,22 @@ importers:
         specifier: ^6.0.2
         version: 6.0.2
 
+  examples/governance-safety:
+    dependencies:
+      fitalyagents:
+        specifier: workspace:*
+        version: link:../../packages/core
+    devDependencies:
+      '@types/node':
+        specifier: ^25.5.0
+        version: 25.5.0
+      tsx:
+        specifier: ^4.21.0
+        version: 4.21.0
+      typescript:
+        specifier: ^6.0.2
+        version: 6.0.2
+
   examples/governance-webhook:
     dependencies:
       fitalyagents:
@@ -417,8 +433,8 @@ importers:
         specifier: ^0.39.0
         version: 0.39.0(encoding@0.1.13)
       fitalyagents:
-        specifier: ^1.2.0
-        version: 1.2.1
+        specifier: workspace:^
+        version: link:../core
       ioredis:
         specifier: ^5.4.2
         version: 5.9.3
@@ -2860,9 +2876,6 @@ packages:
   find-up@7.0.0:
     resolution: {integrity: sha512-YyZM99iHrqLKjmt4LJDj58KI+fYyufRLBSYcqycxf//KpBk9FoewoGX0450m9nB44qrZnovzC2oeP5hUibxc/g==}
     engines: {node: '>=18'}
-
-  fitalyagents@1.2.1:
-    resolution: {integrity: sha512-Lq53G38DEnNJkXNoNYibd9gm0okQuEU2NSLNBSVq9ZoxbSujbkytNqZIYGl5FoUzDq40TZfLTkAdvmOPy42IJg==}
 
   fix-dts-default-cjs-exports@1.0.1:
     resolution: {integrity: sha512-pVIECanWFC61Hzl2+oOCtoJ3F17kglZC/6N94eRWycFgBH35hHx0Li604ZIzhseh97mf2p0cv7vVrOZGoqhlEg==}
@@ -7335,13 +7348,6 @@ snapshots:
       locate-path: 7.2.0
       path-exists: 5.0.0
       unicorn-magic: 0.1.0
-
-  fitalyagents@1.2.1:
-    dependencies:
-      ioredis: 5.9.3
-      zod: 3.25.76
-    transitivePeerDependencies:
-      - supports-color
 
   fix-dts-default-cjs-exports@1.0.1:
     dependencies:

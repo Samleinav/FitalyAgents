@@ -8,9 +8,11 @@ import type {
   HumanProfile,
   ApprovalStrategy,
   QuorumConfig,
-  HumanRole,
+  AcceptResponse,
 } from './channels/types.js'
 import type { IPresenceManager } from '../presence/types.js'
+import type { IApproverDirectory } from './approver-directory.js'
+import { ROLE_RANK, canApprove } from './permission-rules.js'
 
 interface ActiveChannel {
   channel: IApprovalChannel
@@ -26,25 +28,16 @@ interface PendingApproval {
   request: ApprovalRequest
   channels: ChannelConfig[]
   strategy: ApprovalStrategy
-  fallbackApprover: HumanProfile
+  fallbackApprover: HumanProfile | undefined
+  timer: ReturnType<typeof setTimeout>
   resolve: (value: ApprovalResponse | null) => void
 }
+
+export type ApproverProblem = 'not_registered' | 'not_allowed' | 'lookup_failed'
 
 interface QuorumOutcome {
   response: ApprovalResponse | null
   partialApprovals: number
-}
-
-const ROLE_RANK: Record<HumanRole, number> = {
-  customer: 0,
-  user: 0,
-  staff: 1,
-  agent: 1,
-  cashier: 2,
-  operator: 2,
-  manager: 3,
-  supervisor: 3,
-  owner: 4,
 }
 
 /**
@@ -57,6 +50,12 @@ const ROLE_RANK: Record<HumanRole, number> = {
  * - **sequential**: channels tried in order — if one times out, next is tried.
  * - **quorum**: multiple eligible humans are asked; a configured approval count wins.
  *
+ * An answer only counts when it comes from a registered person who may approve that action
+ * and that amount, and who is not the one who asked for it. Anything else is published as
+ * `bus:APPROVAL_RESPONSE_REJECTED` and the request keeps waiting. Registered people are
+ * those in `approverDirectory`; without one, those present in `presenceManager`; without
+ * either, only the `approver` handed to `orchestrate()`.
+ *
  * @example
  * ```typescript
  * const orchestrator = new ApprovalOrchestrator({
@@ -65,6 +64,7 @@ const ROLE_RANK: Record<HumanRole, number> = {
  *     ['voice', voiceChannel],
  *     ['webhook', webhookChannel],
  *   ]),
+ *   approverDirectory: new InMemoryApproverDirectory(employees),
  * })
  *
  * const unsub = orchestrator.start()
@@ -75,14 +75,17 @@ export class ApprovalOrchestrator {
   private readonly bus: IEventBus
   private readonly channelRegistry: Map<string, IApprovalChannel>
   private readonly presenceManager: IPresenceManager | undefined
+  private readonly approverDirectory: IApproverDirectory | undefined
   private readonly defaultTimeoutMs: number
   private readonly pendingNoApprover = new Map<string, PendingApproval>()
   private unsubs: Unsubscribe[] = []
+  private isDisposed = false
 
   constructor(deps: ApprovalOrchestratorDeps) {
     this.bus = deps.bus
     this.channelRegistry = deps.channelRegistry
     this.presenceManager = deps.presenceManager
+    this.approverDirectory = deps.approverDirectory
     this.defaultTimeoutMs = deps.defaultTimeoutMs ?? 120_000
   }
 
@@ -90,12 +93,13 @@ export class ApprovalOrchestrator {
    * Start listening for `bus:ORDER_PENDING_APPROVAL` events.
    */
   start(): Unsubscribe {
+    this.isDisposed = false
     const unsub = this.bus.subscribe('bus:ORDER_PENDING_APPROVAL', (data) => {
       const event = data as {
         request: ApprovalRequest
         channels: ChannelConfig[]
         strategy: ApprovalStrategy
-        approver: HumanProfile
+        approver?: HumanProfile
       }
 
       void this.orchestrate(
@@ -118,13 +122,58 @@ export class ApprovalOrchestrator {
   }
 
   /**
+   * Whether somebody could approve this request.
+   *
+   * With only a presence list the answer is always yes: more people may still arrive.
+   */
+  async canBeApproved(request: ApprovalRequest, approver?: HumanProfile): Promise<boolean> {
+    if (!this.approverDirectory && this.presenceManager) return true
+
+    const people = this.approverDirectory
+      ? await this.approverDirectory.list()
+      : approver
+        ? [approver]
+        : []
+    const quorum = this.normalizeQuorumConfig(request.quorum)
+    const eligible = people.filter((person) => this.isEligible(person, request, quorum))
+    return eligible.length >= (quorum?.required ?? 1)
+  }
+
+  /**
+   * Why this person's answer to the request would not count, or null when it would.
+   *
+   * @param asked Who the request was sent to, when it matters.
+   */
+  async checkApprover(
+    request: ApprovalRequest,
+    approverId: string,
+    asked?: HumanProfile,
+  ): Promise<ApproverProblem | null> {
+    const quorum = this.normalizeQuorumConfig(request.quorum)
+    let person: HumanProfile | null
+    try {
+      person = await this.findPerson(approverId, asked)
+    } catch {
+      // Without the directory nobody can be identified: the answer does not count
+      return 'lookup_failed'
+    }
+
+    if (!person) return 'not_registered'
+    // In a quorum everybody answers their own copy of the request
+    if (quorum && asked && person.id !== asked.id) return 'not_allowed'
+    return this.isEligible(person, request, quorum) ? null : 'not_allowed'
+  }
+
+  /**
    * Coordinate approval channels.
+   *
+   * @param approver Who to ask when there is no presence list nor directory.
    */
   async orchestrate(
     request: ApprovalRequest,
     channels: ChannelConfig[],
     strategy: ApprovalStrategy = 'parallel',
-    approver: HumanProfile,
+    approver?: HumanProfile,
   ): Promise<ApprovalResponse | null> {
     if (channels.length === 0) {
       await this.publishTimeout(request)
@@ -134,10 +183,16 @@ export class ApprovalOrchestrator {
     if (strategy === 'quorum') {
       return this.orchestrateWithQuorumRouting(request, channels, approver)
     }
+    // One person decides, so their own limit applies
+    request = { ...request, quorum: undefined }
 
     const availableApprover = await this.resolveAvailableApprover(request, approver)
     if (!availableApprover) {
-      return this.queueNoApprover(request, channels, strategy, approver)
+      // Only a presence list can bring somebody new while we wait
+      if (this.presenceManager) return this.queueNoApprover(request, channels, strategy, approver)
+
+      await this.publishTimeout(request)
+      return null
     }
 
     try {
@@ -147,13 +202,20 @@ export class ApprovalOrchestrator {
     }
   }
 
+  /** After `dispose()`, a null answer means the process is stopping, not that time ran out. */
+  get disposed(): boolean {
+    return this.isDisposed
+  }
+
   dispose(): void {
+    this.isDisposed = true
     for (const unsub of this.unsubs) {
       unsub()
     }
     this.unsubs = []
 
     for (const pending of this.pendingNoApprover.values()) {
+      clearTimeout(pending.timer)
       pending.resolve(null)
     }
     this.pendingNoApprover.clear()
@@ -165,8 +227,8 @@ export class ApprovalOrchestrator {
     request: ApprovalRequest,
     channels: ChannelConfig[],
     strategy: ApprovalStrategy,
-    approver: HumanProfile,
-    quorumApprovers?: HumanProfile[],
+    approver: HumanProfile | undefined,
+    quorumApprovers: HumanProfile[] = [],
   ): Promise<ApprovalResponse | null> {
     if (channels.length === 0) {
       await this.publishTimeout(request)
@@ -181,10 +243,12 @@ export class ApprovalOrchestrator {
         request,
         channels,
         this.normalizeQuorumConfig(request.quorum),
-        quorumApprovers ?? [approver],
+        quorumApprovers,
       )
       result = outcome.response
       partialApprovals = outcome.partialApprovals
+    } else if (!approver) {
+      result = null
     } else {
       result =
         strategy === 'parallel'
@@ -227,7 +291,7 @@ export class ApprovalOrchestrator {
   private async orchestrateWithQuorumRouting(
     request: ApprovalRequest,
     channels: ChannelConfig[],
-    fallbackApprover: HumanProfile,
+    fallbackApprover: HumanProfile | undefined,
   ): Promise<ApprovalResponse | null> {
     const quorum = this.normalizeQuorumConfig(request.quorum)
     if (!quorum) {
@@ -236,7 +300,7 @@ export class ApprovalOrchestrator {
     }
 
     const quorumRequest = { ...request, quorum }
-    const approvers = this.resolveQuorumApprovers(quorumRequest, fallbackApprover, quorum)
+    const approvers = await this.resolveQuorumApprovers(quorumRequest, fallbackApprover, quorum)
     if (approvers.length < quorum.required) {
       if (this.presenceManager) {
         return this.queueNoApprover(quorumRequest, channels, 'quorum', fallbackApprover)
@@ -292,7 +356,7 @@ export class ApprovalOrchestrator {
 
     if (notifiedChannels.length === 0) return null
 
-    return this.waitForFirstApprovalResponse(request, notifiedChannels)
+    return this.waitForFirstApprovalResponse(request, notifiedChannels, approver)
   }
 
   private async orchestrateSequential(
@@ -307,7 +371,11 @@ export class ApprovalOrchestrator {
       let result: ApprovalResponse | null = null
       try {
         await channel.notify(request, approver)
-        result = await channel.waitForResponse(request, config.timeout_ms ?? this.defaultTimeoutMs)
+        result = await this.waitForValidResponse(
+          { channel, config },
+          request,
+          this.acceptFrom(request, approver),
+        )
       } catch {
         channel.cancel(request.id)
         continue
@@ -374,7 +442,10 @@ export class ApprovalOrchestrator {
   private async waitForFirstApprovalResponse(
     request: ApprovalRequest,
     activeChannels: ActiveChannel[],
+    approver: HumanProfile,
   ): Promise<ApprovalResponse | null> {
+    const accept = this.acceptFrom(request, approver)
+
     return new Promise<ApprovalResponse | null>((resolve) => {
       let settled = false
       let pendingCount = activeChannels.length
@@ -390,9 +461,9 @@ export class ApprovalOrchestrator {
         resolve(result)
       }
 
-      for (const { channel, config } of activeChannels) {
+      for (const entry of activeChannels) {
         Promise.resolve()
-          .then(() => channel.waitForResponse(request, config.timeout_ms ?? this.defaultTimeoutMs))
+          .then(() => this.waitForValidResponse(entry, request, accept))
           .then((result) => {
             if (settled) return
 
@@ -497,9 +568,10 @@ export class ApprovalOrchestrator {
       for (const assignment of assignments) {
         Promise.resolve()
           .then(() =>
-            assignment.channel.waitForResponse(
+            this.waitForValidResponse(
+              assignment,
               assignment.request,
-              assignment.config.timeout_ms ?? this.defaultTimeoutMs,
+              this.acceptFrom(assignment.request, assignment.approver),
             ),
           )
           .then((result) => {
@@ -507,11 +579,6 @@ export class ApprovalOrchestrator {
             pendingCount -= 1
 
             if (!result) {
-              maybeComplete()
-              return
-            }
-
-            if (result.approver_id !== assignment.approver.id) {
               maybeComplete()
               return
             }
@@ -545,52 +612,136 @@ export class ApprovalOrchestrator {
     })
   }
 
+  /**
+   * Wait on one channel for an answer that counts.
+   *
+   * Channels are expected to call `accept` and keep listening when it says no. The answer
+   * is checked again here so a channel that ignores it can never approve anything.
+   */
+  private async waitForValidResponse(
+    { channel, config }: ActiveChannel,
+    request: ApprovalRequest,
+    accept: AcceptResponse,
+  ): Promise<ApprovalResponse | null> {
+    const response = await channel.waitForResponse(
+      request,
+      config.timeout_ms ?? this.defaultTimeoutMs,
+      accept,
+    )
+    return response && (await accept(response)) ? response : null
+  }
+
+  /** Build the check every answer to this request must pass. */
+  private acceptFrom(request: ApprovalRequest, asked: HumanProfile): AcceptResponse {
+    return async (response) => {
+      const reason = await this.checkApprover(request, response.approver_id, asked)
+      if (!reason) return true
+
+      await this.bus.publish('bus:APPROVAL_RESPONSE_REJECTED', {
+        event: 'APPROVAL_RESPONSE_REJECTED',
+        request_id: request.id,
+        session_id: request.session_id,
+        approver_id: response.approver_id,
+        channel_used: response.channel_used,
+        reason,
+        timestamp: Date.now(),
+      })
+      return false
+    }
+  }
+
+  private async findPerson(id: string, asked?: HumanProfile): Promise<HumanProfile | null> {
+    if (this.approverDirectory) return this.approverDirectory.find(id)
+
+    const present = this.presenceManager?.listPresent().find(({ human }) => human.id === id)
+    return present?.human ?? (asked?.id === id ? asked : null)
+  }
+
+  /** Being present is not enough when there is a directory: it also decides the limits. */
+  private async onlyRegistered(present: HumanProfile[]): Promise<HumanProfile[]> {
+    if (!this.approverDirectory) return present
+
+    const known = await Promise.all(present.map(({ id }) => this.approverDirectory!.find(id)))
+    return known.filter((person) => person !== null)
+  }
+
+  /**
+   * In a quorum the rule itself says which roles take part, so individual limits do not
+   * apply: agreeing between several people is what covers the amount.
+   */
+  private isEligible(
+    person: HumanProfile,
+    request: ApprovalRequest,
+    quorum: QuorumConfig | null,
+  ): boolean {
+    const storeId = request.context.store_id
+    if (typeof storeId === 'string' && person.store_id && person.store_id !== storeId) return false
+    if (!quorum) return canApprove(person, request)
+
+    return (
+      person.id !== request.requester_id &&
+      quorum.eligible_roles.some((role) => ROLE_RANK[person.role] >= ROLE_RANK[role])
+    )
+  }
+
   private async resolveAvailableApprover(
     request: ApprovalRequest,
-    fallbackApprover: HumanProfile,
+    fallbackApprover: HumanProfile | undefined,
   ): Promise<HumanProfile | null> {
-    if (!this.presenceManager) return fallbackApprover
+    let people: HumanProfile[]
+    if (this.presenceManager) {
+      const storeId =
+        typeof request.context.store_id === 'string'
+          ? request.context.store_id
+          : fallbackApprover?.store_id
+      people = await this.onlyRegistered(
+        this.presenceManager.getAvailable(request.required_role, storeId),
+      )
+    } else if (this.approverDirectory) {
+      // Ask the lowest role that can say yes, so the owner is not asked for everything
+      people = [...(await this.approverDirectory.list())].sort(
+        (a, b) => ROLE_RANK[a.role] - ROLE_RANK[b.role],
+      )
+    } else {
+      people = fallbackApprover ? [fallbackApprover] : []
+    }
 
-    const storeId =
-      typeof request.context.store_id === 'string'
-        ? request.context.store_id
-        : fallbackApprover.store_id
-    const available = this.presenceManager.getAvailable(request.required_role, storeId)
-    const approver = available[0]
+    // Looking people up takes a moment, and somebody may have been taken meanwhile
+    const approver = people.find(
+      (person) =>
+        this.isEligible(person, request, null) &&
+        this.presenceManager?.getStatus(person.id) !== 'busy',
+    )
     if (!approver) return null
 
-    this.presenceManager.markBusy(approver.id)
+    this.presenceManager?.markBusy(approver.id)
     return approver
   }
 
-  private resolveQuorumApprovers(
+  private async resolveQuorumApprovers(
     request: ApprovalRequest,
-    fallbackApprover: HumanProfile,
+    fallbackApprover: HumanProfile | undefined,
     quorum: QuorumConfig,
-  ): HumanProfile[] {
-    if (!this.presenceManager) {
-      return quorum.required <= 1 && this.isEligibleForQuorum(fallbackApprover, quorum)
-        ? [fallbackApprover]
-        : []
+  ): Promise<HumanProfile[]> {
+    let people: HumanProfile[]
+    if (this.presenceManager) {
+      const storeId =
+        typeof request.context.store_id === 'string'
+          ? request.context.store_id
+          : fallbackApprover?.store_id
+      const available = quorum.eligible_roles.flatMap((role) =>
+        this.presenceManager!.getAvailable(role, storeId),
+      )
+      people = await this.onlyRegistered([
+        ...new Map(available.map((person) => [person.id, person])).values(),
+      ])
+    } else if (this.approverDirectory) {
+      people = await this.approverDirectory.list()
+    } else {
+      people = fallbackApprover ? [fallbackApprover] : []
     }
 
-    const storeId =
-      typeof request.context.store_id === 'string'
-        ? request.context.store_id
-        : fallbackApprover.store_id
-    const approversById = new Map<string, HumanProfile>()
-
-    for (const role of quorum.eligible_roles) {
-      for (const approver of this.presenceManager.getAvailable(role, storeId)) {
-        approversById.set(approver.id, approver)
-      }
-    }
-
-    return [...approversById.values()]
-  }
-
-  private isEligibleForQuorum(approver: HumanProfile, quorum: QuorumConfig): boolean {
-    return quorum.eligible_roles.some((role) => ROLE_RANK[approver.role] >= ROLE_RANK[role])
+    return people.filter((person) => this.isEligible(person, request, quorum))
   }
 
   private normalizeQuorumConfig(quorum: QuorumConfig | undefined): QuorumConfig | null {
@@ -619,7 +770,10 @@ export class ApprovalOrchestrator {
   }
 
   private async releaseApprover(approver: HumanProfile): Promise<void> {
-    this.presenceManager?.markFree(approver.id)
+    if (!this.presenceManager) return
+
+    this.presenceManager.markFree(approver.id)
+    void this.drainPendingApprovals()
   }
 
   private async releaseApprovers(approvers: HumanProfile[]): Promise<void> {
@@ -632,14 +786,24 @@ export class ApprovalOrchestrator {
     request: ApprovalRequest,
     channels: ChannelConfig[],
     strategy: ApprovalStrategy,
-    fallbackApprover: HumanProfile,
+    fallbackApprover: HumanProfile | undefined,
   ): Promise<ApprovalResponse | null> {
     const queued = new Promise<ApprovalResponse | null>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingNoApprover.delete(request.id)
+        void this.publishTimeout(request)
+        resolve(null)
+      }, request.timeout_ms)
+      if (typeof timer === 'object' && 'unref' in timer) {
+        timer.unref()
+      }
+
       this.pendingNoApprover.set(request.id, {
         request,
         channels,
         strategy,
         fallbackApprover,
+        timer,
         resolve,
       })
     })
@@ -660,6 +824,15 @@ export class ApprovalOrchestrator {
     return queued
   }
 
+  /** Take a request out of the queue. False when it already expired or somebody took it. */
+  private unqueue(requestId: string): boolean {
+    const pending = this.pendingNoApprover.get(requestId)
+    if (!pending) return false
+
+    clearTimeout(pending.timer)
+    return this.pendingNoApprover.delete(requestId)
+  }
+
   private async drainPendingApprovals(): Promise<void> {
     if (!this.presenceManager) return
 
@@ -667,20 +840,20 @@ export class ApprovalOrchestrator {
       if (pending.strategy === 'quorum') {
         const quorum = pending.request.quorum
         if (!quorum) {
-          this.pendingNoApprover.delete(requestId)
+          this.unqueue(requestId)
           await this.publishTimeout(pending.request)
           pending.resolve(null)
           continue
         }
 
-        const approvers = this.resolveQuorumApprovers(
+        const approvers = await this.resolveQuorumApprovers(
           pending.request,
           pending.fallbackApprover,
           quorum,
         )
         if (approvers.length < quorum.required) continue
+        if (!this.unqueue(requestId)) continue
 
-        this.pendingNoApprover.delete(requestId)
         this.markApproversBusy(approvers)
         try {
           const result = await this.runOrchestration(
@@ -702,8 +875,11 @@ export class ApprovalOrchestrator {
         pending.fallbackApprover,
       )
       if (!approver) continue
+      if (!this.unqueue(requestId)) {
+        await this.releaseApprover(approver)
+        continue
+      }
 
-      this.pendingNoApprover.delete(requestId)
       try {
         const result = await this.runOrchestration(
           pending.request,

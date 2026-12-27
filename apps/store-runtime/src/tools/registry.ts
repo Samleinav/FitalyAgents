@@ -1,6 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type Database from 'better-sqlite3'
-import type { HumanRole, IEventBus, InteractionToolDef, IToolExecutor } from 'fitalyagents'
+import type {
+  HumanRole,
+  IEventBus,
+  InteractionToolDef,
+  IToolExecutor,
+  ToolExecutionContext,
+} from 'fitalyagents'
 import type { StoreConfig } from '../config/schema.js'
 import type {
   ApprovalRepository,
@@ -85,15 +91,17 @@ export class ToolRegistry implements IToolExecutor {
     return this.contextStore.run(context, run)
   }
 
-  async execute(toolId: string, input: unknown): Promise<unknown> {
+  async execute(toolId: string, input: unknown, origin?: ToolExecutionContext): Promise<unknown> {
     const tool = this.tools.get(toolId)
     if (!tool) {
       throw new Error(`Unknown tool: ${toolId}`)
     }
 
     const context = this.contextStore.getStore() ?? {
-      session_id: 'store-runtime',
+      // An approval resumed after a restart runs outside any conversation turn
+      session_id: origin?.session_id ?? 'store-runtime',
       store_id: this.deps.storeId,
+      speaker_id: origin?.speaker_id,
     }
     const result = await tool.execute(input, context)
 

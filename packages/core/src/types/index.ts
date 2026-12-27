@@ -165,6 +165,7 @@ export const ApprovalWebhookRequestEventSchema = z.object({
   required_role: z.string(),
   action: z.string(),
   amount: z.number().optional(),
+  params: z.record(z.unknown()).optional(),
   session_id: z.string(),
 })
 export type ApprovalWebhookRequestEvent = z.infer<typeof ApprovalWebhookRequestEventSchema>
@@ -199,6 +200,29 @@ export const ApprovalResolvedEventSchema = z.object({
   timestamp: z.number(),
 })
 export type ApprovalResolvedEvent = z.infer<typeof ApprovalResolvedEventSchema>
+
+/** Somebody without permission answered. The request is still waiting. */
+export const ApprovalResponseRejectedEventSchema = z.object({
+  event: z.literal('APPROVAL_RESPONSE_REJECTED'),
+  request_id: z.string(),
+  session_id: z.string(),
+  approver_id: z.string(),
+  channel_used: z.string(),
+  reason: z.enum(['not_registered', 'not_allowed', 'lookup_failed']),
+  timestamp: z.number(),
+})
+export type ApprovalResponseRejectedEvent = z.infer<typeof ApprovalResponseRejectedEventSchema>
+
+/** The process stopped while running an approved action. A person must check it. */
+export const ApprovalNeedsReviewEventSchema = z.object({
+  event: z.literal('APPROVAL_NEEDS_REVIEW'),
+  request_id: z.string(),
+  session_id: z.string(),
+  action: z.string(),
+  params: z.record(z.unknown()).optional(),
+  timestamp: z.number(),
+})
+export type ApprovalNeedsReviewEvent = z.infer<typeof ApprovalNeedsReviewEventSchema>
 
 export const HumanPresenceStatusSchema = z.enum(['available', 'busy', 'offline', 'on_break'])
 export type HumanPresenceStatus = z.infer<typeof HumanPresenceStatusSchema>

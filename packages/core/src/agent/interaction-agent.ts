@@ -1,12 +1,22 @@
+import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { IEventBus, ResponseEndEvent } from '../types/index.js'
 import type { IContextStore } from '../context/types.js'
 import { defaultLimits } from '../safety/safety-guard.js'
 import type { SafetyGuard } from '../safety/safety-guard.js'
 import type { InMemoryDraftStore } from '../safety/draft-store.js'
 import type { ApprovalOrchestrator } from '../safety/approval-orchestrator.js'
+import { InMemoryApprovalStore } from '../safety/approval-store.js'
+import type { IApprovalStore } from '../safety/approval-store.js'
+import type { IApproverDirectory } from '../safety/approver-directory.js'
+import { readYesNo } from '../safety/affirmation.js'
+import { findInvalidInput } from '../safety/permission-rules.js'
+import { RestrictedActionRunner } from '../safety/restricted-action-runner.js'
+import type { RestrictedOutcome, ResumeSummary } from '../safety/restricted-action-runner.js'
 import type {
   HumanProfile,
   HumanRole,
+  ApprovalRequest,
   ApprovalResponse,
   ChannelConfig,
   SafetyDecision,
@@ -52,8 +62,16 @@ export interface InteractionToolDef {
 
 // ── Tool Executor Interface ──────────────────────────────────────────────────
 
+/** Where an approved action comes from. Only set for restricted tools. */
+export interface ToolExecutionContext {
+  session_id: string
+  speaker_id?: string
+  /** The same for every attempt at this action. Use it to avoid doing it twice. */
+  request_key: string
+}
+
 export interface IToolExecutor {
-  execute(toolId: string, input: unknown): Promise<unknown>
+  execute(toolId: string, input: unknown, context?: ToolExecutionContext): Promise<unknown>
 }
 
 // ── Speculative Cache Interface (decoupled from dispatcher) ──────────────────
@@ -62,7 +80,13 @@ export interface ISpeculativeCache {
   get(
     sessionId: string,
     intentId: string,
-  ): { type: string; result?: unknown; draftId?: string } | null
+  ): {
+    type: string
+    result?: unknown
+    draftId?: string
+    /** The data it was prepared with. Without it the entry is never reused. */
+    params?: unknown
+  } | null
   invalidate(sessionId: string): void
 }
 
@@ -78,6 +102,17 @@ export type ToolCallResult =
       toolId: string
       approved: boolean | null
       response: ApprovalResponse | null
+      /** What happened in the end. An approved action has already run. */
+      status: 'executed' | 'failed' | 'rejected' | 'timeout'
+      result?: unknown
+      error?: string
+    }
+  | {
+      type: 'denied'
+      toolId: string
+      reason: 'invalid_input' | 'no_safety_rule' | 'no_approver'
+      message: string
+      field?: string
     }
   | { type: 'error'; toolId: string; error: string }
 
@@ -90,20 +125,19 @@ export type DraftFlowResult =
   | { type: 'modified'; draftId: string; changes: Record<string, unknown> }
   | { type: 'cancelled'; draftId: string }
   | { type: 'no_draft'; sessionId: string }
+  | { type: 'not_requester'; draftId: string }
   | { type: 'unknown_intent'; text: string }
 
 export type ProtectedConfirmResult =
   | { type: 'executed'; toolId: string; result: unknown }
   | { type: 'denied'; toolId: string }
   | { type: 'no_pending'; sessionId: string }
+  | { type: 'not_requester'; toolId: string }
   | { type: 'error'; toolId: string; error: string }
 
 // ── Intent detection patterns (Spanish / English voice) ──────────────────────
+// Yes and no are read by `readYesNo`.
 
-const CONFIRM_PATTERNS =
-  /^(sí|si|dale|confirma|confirmar|ok|okey|de acuerdo|yes|confirm|listo|perfecto|está bien|correcto)$/i
-const CANCEL_PATTERNS =
-  /^(no|cancela|cancelar|cancel|olvídalo|olvidalo|dejalo|déjalo|nada|nah|mejor no)$/i
 const MODIFY_KEYWORDS =
   /^(mejor|cambia|cambiar|quiero|pero|en vez|en lugar|modify|change|update|actualiza|diferente)/i
 
@@ -118,6 +152,13 @@ export interface InteractionAgentDeps {
   safetyGuard: SafetyGuard
   draftStore?: InMemoryDraftStore
   approvalOrchestrator?: ApprovalOrchestrator
+  /** Where restricted actions are remembered. Defaults to memory: a restart loses them. */
+  approvalStore?: IApprovalStore
+  /**
+   * Registered people. With it, a speaker's role and limits come from here and anybody
+   * else is a customer. Without it, the role that arrives with the message is trusted.
+   */
+  approverDirectory?: IApproverDirectory
   speculativeCache?: ISpeculativeCache
   ttsCallback?: (text: string, sessionId: string) => void
   systemPrompt?: string
@@ -158,7 +199,8 @@ export class InteractionAgent {
   private readonly executor: IToolExecutor
   private readonly safetyGuard: SafetyGuard
   private readonly draftStore?: InMemoryDraftStore
-  private readonly approvalOrchestrator?: ApprovalOrchestrator
+  private readonly approverDirectory?: IApproverDirectory
+  private readonly restrictedActions?: RestrictedActionRunner
   private readonly speculativeCache?: ISpeculativeCache
   private readonly ttsCallback: (text: string, sessionId: string) => void
   private readonly systemPrompt: string
@@ -167,13 +209,14 @@ export class InteractionAgent {
 
   /**
    * Tracks PROTECTED tools waiting for client confirmation.
-   * Key: sessionId, Value: { toolDef, input }
+   * Key: sessionId, Value: the tool, its input and who asked for it
    */
   private readonly pendingConfirmations = new Map<
     string,
     {
       toolDef: InteractionToolDef
       input: unknown
+      speakerId?: string
     }
   >()
 
@@ -191,7 +234,20 @@ export class InteractionAgent {
     this.executor = deps.executor
     this.safetyGuard = deps.safetyGuard
     this.draftStore = deps.draftStore
-    this.approvalOrchestrator = deps.approvalOrchestrator
+    this.approverDirectory = deps.approverDirectory
+    if (deps.approvalOrchestrator) {
+      this.restrictedActions = new RestrictedActionRunner({
+        bus: deps.bus,
+        orchestrator: deps.approvalOrchestrator,
+        store: deps.approvalStore ?? new InMemoryApprovalStore(),
+        execute: (request) =>
+          this.executor.execute(request.action, request.params ?? {}, {
+            session_id: request.session_id,
+            speaker_id: request.requester_id,
+            request_key: request.id,
+          }),
+      })
+    }
     this.speculativeCache = deps.speculativeCache
     this.ttsCallback = deps.ttsCallback ?? (() => {})
     this.systemPrompt = deps.systemPrompt ?? 'You are a helpful voice assistant.'
@@ -451,7 +507,7 @@ export class InteractionAgent {
       const decision = await this.safetyGuard.evaluateAsync(
         toolName,
         toRecord(input),
-        this.createSpeakerProfile(speakerId, role),
+        await this.createSpeakerProfile(speakerId, role),
         {
           session_id: sessionId,
           ctx: contextSnapshot,
@@ -469,17 +525,20 @@ export class InteractionAgent {
       )
     }
 
-    const safety = toolDef.safety ?? 'safe'
+    const invalid = findInvalidInput(toolName, toRecord(input), toolDef.safety === 'restricted')
+    if (invalid) {
+      return { type: 'denied', toolId: toolName, reason: 'invalid_input', ...invalid }
+    }
 
-    switch (safety) {
+    switch (toolDef.safety) {
       case 'safe':
         return this.handleSafeTool(toolDef, input, sessionId)
 
       case 'staged':
-        return this.handleStagedTool(toolDef, input, sessionId)
+        return this.handleStagedTool(toolDef, input, sessionId, speakerId)
 
       case 'protected':
-        return this.handleProtectedTool(toolDef, input, sessionId)
+        return this.handleProtectedTool(toolDef, input, sessionId, speakerId)
 
       case 'restricted': {
         const contextSnapshot = await this.contextStore.getSnapshot(sessionId, ['*'])
@@ -495,6 +554,14 @@ export class InteractionAgent {
           toolDef.quorum,
         )
       }
+
+      default:
+        return {
+          type: 'denied',
+          toolId: toolName,
+          reason: 'no_safety_rule',
+          message: `${toolName} has no safety rule`,
+        }
     }
   }
 
@@ -514,11 +581,16 @@ export class InteractionAgent {
         return this.handleSafeTool(toolDef, input, sessionId)
       }
 
-      return this.handleStagedTool(toolDef, input, sessionId)
+      return this.handleStagedTool(toolDef, input, sessionId, speakerId)
+    }
+
+    if (decision.reason === 'invalid_input') {
+      const { reason, field, message } = decision
+      return { type: 'denied', toolId: toolDef.tool_id, reason, field, message }
     }
 
     if (decision.reason === 'needs_confirmation') {
-      return this.handleProtectedTool(toolDef, input, sessionId, decision.prompt)
+      return this.handleProtectedTool(toolDef, input, sessionId, speakerId, decision.prompt)
     }
 
     return this.handleRestrictedTool(
@@ -542,7 +614,11 @@ export class InteractionAgent {
     // Check speculative cache first
     if (this.speculativeCache) {
       const cached = this.speculativeCache.get(sessionId, toolDef.tool_id)
-      if (cached && cached.type === 'tool_result' && cached.result !== undefined) {
+      if (
+        cached?.type === 'tool_result' &&
+        cached.result !== undefined &&
+        wasPreparedWith(cached, input)
+      ) {
         return { type: 'cached', toolId: toolDef.tool_id, result: cached.result }
       }
     }
@@ -560,6 +636,7 @@ export class InteractionAgent {
     toolDef: InteractionToolDef,
     input: unknown,
     sessionId: string,
+    speakerId?: string,
   ): Promise<ToolCallResult> {
     if (!this.draftStore) {
       return { type: 'error', toolId: toolDef.tool_id, error: 'DraftStore not available' }
@@ -568,7 +645,7 @@ export class InteractionAgent {
     // Check speculative cache for pre-created draft
     if (this.speculativeCache) {
       const cached = this.speculativeCache.get(sessionId, toolDef.tool_id)
-      if (cached && cached.type === 'draft_ref' && cached.draftId) {
+      if (cached?.type === 'draft_ref' && cached.draftId && wasPreparedWith(cached, input)) {
         return {
           type: 'draft_ready',
           toolId: toolDef.tool_id,
@@ -591,6 +668,7 @@ export class InteractionAgent {
     const draftId = await this.draftStore.create(sessionId, {
       intent_id: toolDef.tool_id,
       items: inputItems,
+      requested_by: speakerId,
     })
 
     return {
@@ -605,12 +683,13 @@ export class InteractionAgent {
     toolDef: InteractionToolDef,
     input: unknown,
     sessionId: string,
+    speakerId?: string,
     promptOverride?: string,
   ): ToolCallResult {
     // Store the pending confirmation so we can resolve it on the next turn
-    this.pendingConfirmations.set(sessionId, { toolDef, input })
+    this.pendingConfirmations.set(sessionId, { toolDef, input, speakerId })
 
-    const prompt = promptOverride ?? toolDef.confirm_prompt ?? 'Confirmas esta accion?'
+    const prompt = promptOverride ?? confirmPrompt(toolDef)
     this.emitSpeechChunk(prompt, sessionId)
 
     return {
@@ -631,57 +710,67 @@ export class InteractionAgent {
     approvalStrategy?: ApprovalStrategy,
     quorum?: QuorumConfig,
   ): Promise<ToolCallResult> {
-    if (!this.approvalOrchestrator) {
+    if (!this.restrictedActions) {
       return { type: 'error', toolId: toolDef.tool_id, error: 'ApprovalOrchestrator not available' }
+    }
+
+    const approvalChannels: ChannelConfig[] =
+      channels && channels.length > 0 ? channels : [{ type: 'voice', timeout_ms: 60_000 }]
+    const strategy = approvalStrategy ?? 'sequential'
+    // A copy: what runs is what the approver saw, even if the caller changes its object
+    const params = structuredClone(toRecord(input))
+    // The same person may arrive under another id, such as a voice print
+    const requester = speakerId ? await this.approverDirectory?.find(speakerId) : null
+    const id = randomUUID()
+
+    const request: ApprovalRequest = {
+      id: `approval_${id}`,
+      draft_id: `draft_${toolDef.tool_id}_${id}`,
+      action: toolDef.tool_id,
+      amount: typeof params.amount === 'number' ? params.amount : undefined,
+      params,
+      requester_id: requester?.id ?? speakerId,
+      session_id: sessionId,
+      required_role: requiredRole ?? toolDef.required_role ?? 'manager',
+      context: {
+        tool_input: params,
+        ...(typeof contextSnapshot.store_id === 'string' && { store_id: contextSnapshot.store_id }),
+      },
+      timeout_ms: Math.max(120_000, totalWait(approvalChannels, strategy)),
+      quorum: strategy === 'quorum' ? quorum : undefined,
     }
 
     // Notify via TTS that we're waiting for approval
     this.emitSpeechChunk('Un momento, necesito autorización para esta acción.', sessionId)
 
-    const resolvedRole: HumanRole = requiredRole ?? toolDef.required_role ?? 'manager'
-    const storeId =
-      typeof contextSnapshot.store_id === 'string' ? contextSnapshot.store_id : 'default'
+    const outcome = await this.restrictedActions.run(request, approvalChannels, strategy)
+    return toToolCallResult(toolDef.tool_id, outcome)
+  }
 
-    const approver: HumanProfile = {
-      id: speakerId ?? 'unknown',
-      name: speakerId ?? 'Unknown',
-      role: resolvedRole,
-      org_id: 'default',
-      store_id: storeId,
-      approval_limits: {},
-    }
+  /**
+   * Pick up the approvals that were open when the process stopped. Call it once at startup,
+   * with an `approvalStore` that survives restarts.
+   *
+   * Pending requests are asked again and expired ones are closed with a notice. An action that
+   * was cut off half way is published as `bus:APPROVAL_NEEDS_REVIEW` and not repeated.
+   */
+  async resumePendingApprovals(): Promise<ResumeSummary> {
+    if (!this.restrictedActions) return { resumed: 0, timed_out: 0, needs_review: 0 }
 
-    const approvalContext: Record<string, unknown> = { tool_input: input }
-    if (typeof contextSnapshot.store_id === 'string') {
-      approvalContext.store_id = contextSnapshot.store_id
-    }
-
-    const response = await this.approvalOrchestrator.orchestrate(
-      {
-        id: `approval_${Date.now()}`,
-        draft_id: `draft_${toolDef.tool_id}_${Date.now()}`,
-        action: toolDef.tool_id,
-        amount:
-          typeof input === 'object' && input !== null && 'amount' in input
-            ? (input as { amount: number }).amount
-            : undefined,
-        session_id: sessionId,
-        required_role: resolvedRole,
-        context: approvalContext,
-        timeout_ms: 120_000,
-        quorum,
-      },
-      channels && channels.length > 0 ? channels : [{ type: 'voice', timeout_ms: 60_000 }],
-      approvalStrategy ?? 'sequential',
-      approver,
-    )
-
-    return {
-      type: 'pending_approval',
-      toolId: toolDef.tool_id,
-      approved: response?.approved ?? null,
-      response,
-    }
+    return this.restrictedActions.resume(({ session_id }, outcome) => {
+      // Nobody is waiting for the return value any more, so say it
+      if (outcome.status === 'executed') {
+        this.emitSpeechChunk(
+          readTextFromToolResult(outcome.result) ?? 'Listo, solicitud procesada.',
+          session_id,
+        )
+      } else if (outcome.status === 'failed') {
+        this.emitSpeechChunk(
+          'La solicitud fue aprobada, pero hubo un error al procesarla.',
+          session_id,
+        )
+      }
+    })
   }
 
   // ── Context building ──────────────────────────────────────────────────
@@ -707,11 +796,14 @@ export class InteractionAgent {
     return messages
   }
 
-  private createSpeakerProfile(
+  private async createSpeakerProfile(
     speakerId: string | undefined,
     role: HumanRole | null | undefined,
-  ): HumanProfile {
-    const resolvedRole: HumanRole = role ?? 'customer'
+  ): Promise<HumanProfile> {
+    const registered = speakerId ? await this.approverDirectory?.find(speakerId) : null
+    if (registered) return registered
+
+    const resolvedRole: HumanRole = this.approverDirectory ? 'customer' : (role ?? 'customer')
 
     return {
       id: speakerId ?? 'unknown',
@@ -747,9 +839,14 @@ export class InteractionAgent {
    *   "cambia/mejor/en"   → modify draft with detected changes
    *   "no/cancela"        → cancel draft
    *
+   * @param speakerId Who is speaking. When known, only who asked for the draft can answer.
    * @returns A DraftFlowResult indicating what happened.
    */
-  async handleDraftFlow(sessionId: string, userText: string): Promise<DraftFlowResult> {
+  async handleDraftFlow(
+    sessionId: string,
+    userText: string,
+    speakerId?: string,
+  ): Promise<DraftFlowResult> {
     if (!this.draftStore) {
       return { type: 'no_draft', sessionId }
     }
@@ -758,12 +855,19 @@ export class InteractionAgent {
     if (!draft) {
       return { type: 'no_draft', sessionId }
     }
+    if (isSomebodyElse(draft.requested_by, speakerId)) {
+      return { type: 'not_requester', draftId: draft.id }
+    }
 
     const intent = this.parseDraftIntent(userText)
 
     switch (intent) {
       case 'confirm': {
-        const invalidReason = validateStagedDraftInput(draft.intent_id, draft.items)
+        const invalidReason =
+          validateStagedDraftInput(draft.intent_id, draft.items) ??
+          (findInvalidInput(draft.intent_id, draft.items, false)
+            ? 'El monto de la solicitud no es válido. Empecemos de nuevo.'
+            : null)
         if (invalidReason) {
           await this.draftStore.cancel(draft.id)
           this.emitSpeechChunk(invalidReason, sessionId)
@@ -837,12 +941,13 @@ export class InteractionAgent {
 
   /**
    * Detect the user's intent from their text input.
-   * Simple regex-based classification for voice-friendly patterns.
+   * A yes or a no must be plain; a mixed answer is `unknown` so the agent asks again.
    */
   parseDraftIntent(text: string): DraftUserIntent {
     const trimmed = text.trim()
-    if (CONFIRM_PATTERNS.test(trimmed)) return 'confirm'
-    if (CANCEL_PATTERNS.test(trimmed)) return 'cancel'
+    const answer = readYesNo(trimmed)
+    if (answer === 'yes') return 'confirm'
+    if (answer === 'no') return 'cancel'
     if (MODIFY_KEYWORDS.test(trimmed)) return 'modify'
     return 'unknown'
   }
@@ -901,14 +1006,20 @@ export class InteractionAgent {
    * Flow:
    *   Client says "sí/dale/confirma" → execute the tool
    *   Client says "no/cancela"       → cancel, friendly response
+   *
+   * @param speakerId Who is speaking. When known, only who asked can answer.
    */
   async handleProtectedConfirm(
     sessionId: string,
     userText: string,
+    speakerId?: string,
   ): Promise<ProtectedConfirmResult> {
     const pending = this.pendingConfirmations.get(sessionId)
     if (!pending) {
       return { type: 'no_pending', sessionId }
+    }
+    if (isSomebodyElse(pending.speakerId, speakerId)) {
+      return { type: 'not_requester', toolId: pending.toolDef.tool_id }
     }
 
     const intent = this.parseDraftIntent(userText)
@@ -947,7 +1058,7 @@ export class InteractionAgent {
     }
 
     // Unknown — re-prompt
-    const prompt = pending.toolDef.confirm_prompt ?? 'Confirmas esta accion?'
+    const prompt = confirmPrompt(pending.toolDef)
     this.emitSpeechChunk(`No entendi. ${prompt}`, sessionId)
     return { type: 'no_pending', sessionId }
   }
@@ -1058,6 +1169,42 @@ export class InteractionAgent {
 
 function toRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+function confirmPrompt(toolDef: InteractionToolDef): string {
+  return toolDef.confirm_prompt ?? `¿Confirmas esta acción (${toolDef.tool_id})?`
+}
+
+function wasPreparedWith(cached: { params?: unknown }, input: unknown): boolean {
+  return cached.params !== undefined && isDeepStrictEqual(cached.params, input)
+}
+
+function isSomebodyElse(requester: string | undefined, speaker: string | undefined): boolean {
+  return requester !== undefined && speaker !== undefined && requester !== speaker
+}
+
+/** The longest an approval can take: one channel after another, or all at once. */
+function totalWait(channels: ChannelConfig[], strategy: ApprovalStrategy): number {
+  const waits = channels.map((channel) => channel.timeout_ms)
+  return strategy === 'sequential' ? waits.reduce((sum, wait) => sum + wait, 0) : Math.max(...waits)
+}
+
+function toToolCallResult(toolId: string, outcome: RestrictedOutcome): ToolCallResult {
+  switch (outcome.status) {
+    case 'no_approver':
+      return {
+        type: 'denied',
+        toolId,
+        reason: 'no_approver',
+        message: `Nobody registered can approve ${toolId}`,
+      }
+    case 'timeout':
+      return { type: 'pending_approval', toolId, approved: null, response: null, status: 'timeout' }
+    case 'rejected':
+      return { type: 'pending_approval', toolId, approved: false, ...outcome }
+    default:
+      return { type: 'pending_approval', toolId, approved: true, ...outcome }
+  }
 }
 
 function readTextFromToolResult(result: unknown): string | null {

@@ -16,9 +16,11 @@ When a `restricted` tool needs escalation:
 restricted tool detected
   -> SafetyGuard checks speaker role and limits
     -> allowed: execute directly
-    -> needs_approval: publish ORDER_PENDING_APPROVAL
+    -> invalid_input: denied, nobody is asked
+    -> needs_approval: InteractionAgent remembers the request
       -> ApprovalOrchestrator routes through one or more channels
       -> result published as APPROVAL_RESOLVED / ORDER_APPROVED / ORDER_APPROVAL_TIMEOUT
+      -> approved: InteractionAgent runs the tool once
 ```
 
 The same tool can use:
@@ -52,6 +54,8 @@ interface ApprovalRequest {
   context: Record<string, unknown>
   timeout_ms: number
   quorum?: QuorumConfig
+  params?: Record<string, unknown> // everything the action will run with
+  requester_id?: string // can never approve it
 }
 
 interface ApprovalResponse {
@@ -70,10 +74,88 @@ interface IApprovalChannel {
   waitForResponse(
     request: ApprovalRequest,
     timeoutMs: number,
+    // Call it with each answer. When it resolves to false, discard the answer and keep waiting.
+    accept?: (response: ApprovalResponse) => Promise<boolean>,
   ): Promise<ApprovalResponse | null>
   cancel(requestId: string): void
 }
 ```
+
+---
+
+## Who May Answer
+
+An answer, for or against, only counts when all of this is true:
+
+- the person is registered
+- they may approve that action and that amount
+- they are not the one who asked for it
+- they belong to the same store, when the request has one
+
+Anything else is published as `bus:APPROVAL_RESPONSE_REJECTED` and the request keeps waiting.
+
+Register people with a directory. Core uses the role and limits found there, never the ones that
+arrive with an answer:
+
+```ts
+const approverDirectory = new InMemoryApproverDirectory(employees) // or your own, over a database
+
+const orchestrator = new ApprovalOrchestrator({ bus, channelRegistry, approverDirectory })
+const agent = new InteractionAgent({
+  ...deps,
+  approvalOrchestrator: orchestrator,
+  approverDirectory,
+})
+```
+
+With a directory, `InteractionAgent` also takes the role and limits of whoever is speaking from
+it, and treats anybody else as a customer.
+
+Without a directory, only people in the presence list are known. Without either, only the
+`approver` handed to `orchestrate()`, and `InteractionAgent` denies restricted tools because there
+is nobody to ask.
+
+In a quorum the rule says which roles take part, so individual limits do not apply: agreeing
+between several people is what covers the amount.
+
+**A channel must prove who is answering.** Take `approver_id` from a signed-in session, a verified
+phone number or a voice print. Core checks what that person may do, not that it is really them.
+
+---
+
+## After The Approval
+
+`InteractionAgent` runs the tool once, with a copy of the data taken when it was requested, and
+returns `{ type: 'pending_approval', status, result?, error? }`:
+
+| `status`   | Meaning                                                   |
+| ---------- | --------------------------------------------------------- |
+| `executed` | Approved, and the tool ran                                |
+| `failed`   | Approved, but the tool threw. It is not retried by itself |
+| `rejected` | Somebody who may approve said no                          |
+| `timeout`  | Nobody who may approve answered in time                   |
+
+Do not run the action again on `bus:ORDER_APPROVED`: for requests made through
+`InteractionAgent` it already ran. The tool also receives a `request_key` to avoid repeating the
+action in your own system.
+
+### Surviving a restart
+
+By default requests live in memory. Pass an `approvalStore` over your database and call
+`resumePendingApprovals()` once at startup:
+
+```ts
+const agent = new InteractionAgent({ ...deps, approvalStore })
+await agent.resumePendingApprovals()
+```
+
+- pending requests are asked again and keep their original deadline
+- expired requests are closed with `bus:ORDER_APPROVAL_TIMEOUT`
+- approved actions that had not started run now, if their time has not passed
+- an action that was cut off half way, or approved but too old, is never run; it is published as
+  `bus:APPROVAL_NEEDS_REVIEW` so a person can check it
+
+A quorum starts again from zero after a restart. `apps/store-runtime` has a SQLite store to copy.
 
 ---
 
@@ -88,7 +170,8 @@ What it does:
 - publishes `bus:APPROVAL_VOICE_REQUEST`
 - waits for `bus:SPEECH_FINAL`
 - checks the expected approver identity when the request is targeted
-- resolves from simple yes/no language
+- resolves from a plain yes or no, in Spanish or English, matching whole words
+- asks again when the person it asked gives a mixed answer, such as "no, but..."
 
 Typical config:
 
@@ -111,6 +194,7 @@ What it does:
 
 - publishes `bus:APPROVAL_WEBHOOK_REQUEST`
 - includes `approver_id` when the request targets a specific person
+- includes `params`, so the approver sees everything the action will do
 - waits for `bus:APPROVAL_WEBHOOK_RESPONSE`
 
 Typical config:
@@ -233,7 +317,8 @@ Single approver flow:
 - the orchestrator looks for an available human with the required role or
   higher
 - if none are available, it publishes `ORDER_QUEUED_NO_APPROVER`
-- the request resumes when presence changes make an approver available
+- the request resumes when presence changes make an approver available, and expires after
+  `timeout_ms`
 
 Quorum flow:
 
@@ -306,6 +391,8 @@ bus:ORDER_APPROVAL_TIMEOUT
 
 ## Runnable Examples
 
+- [Governance Safety Example](../examples/governance-safety/README.md) —
+  what an agent cannot do, who may approve, and what survives a restart
 - [Governance Webhook Example](../examples/governance-webhook/README.md) —
   single-approver approval through a browser or external app bridge
 - [Governance Quorum Example](../examples/governance-quorum/README.md) —

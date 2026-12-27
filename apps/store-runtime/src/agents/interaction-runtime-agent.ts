@@ -196,7 +196,11 @@ export class InteractionRuntimeAgent extends StreamAgent {
 
     if (this.deps.interaction.hasPendingConfirmation(speechEvent.session_id)) {
       await this.deps.toolRegistry.runWithContext(executionContext, async () => {
-        await this.deps.interaction.handleProtectedConfirm(speechEvent.session_id, speechEvent.text)
+        await this.deps.interaction.handleProtectedConfirm(
+          speechEvent.session_id,
+          speechEvent.text,
+          speechEvent.speaker_id,
+        )
       })
       return
     }
@@ -222,7 +226,11 @@ export class InteractionRuntimeAgent extends StreamAgent {
         return
       } else {
         await this.deps.toolRegistry.runWithContext(executionContext, async () => {
-          await this.deps.interaction.handleDraftFlow(speechEvent.session_id, speechEvent.text)
+          await this.deps.interaction.handleDraftFlow(
+            speechEvent.session_id,
+            speechEvent.text,
+            speechEvent.speaker_id,
+          )
         })
         return
       }
@@ -394,17 +402,26 @@ export class InteractionRuntimeAgent extends StreamAgent {
         case 'needs_confirmation':
           break
         case 'pending_approval': {
-          if (result.approved === true) {
-            await this.deps.ttsStream.speakText(
-              sessionId,
-              'La solicitud fue aprobada correctamente.',
-              7,
-            )
-          } else if (result.approved === false) {
-            await this.deps.ttsStream.speakText(sessionId, 'La solicitud fue rechazada.', 7)
+          const text = {
+            executed: extractResultText(result.result) ?? 'La solicitud fue aprobada y procesada.',
+            failed: 'La solicitud fue aprobada, pero hubo un error al procesarla.',
+            rejected: 'La solicitud fue rechazada.',
+            timeout: null, // the agent already says it when the request expires
+          }[result.status]
+          if (text) {
+            await this.deps.ttsStream.speakText(sessionId, text, 7)
           }
           break
         }
+        case 'denied':
+          await this.deps.ttsStream.speakText(
+            sessionId,
+            result.reason === 'no_approver'
+              ? 'No hay nadie que pueda autorizar esa solicitud.'
+              : 'No puedo hacer esa solicitud porque le falta un dato o no está permitida.',
+            8,
+          )
+          break
         case 'error':
           await this.deps.ttsStream.speakText(
             sessionId,

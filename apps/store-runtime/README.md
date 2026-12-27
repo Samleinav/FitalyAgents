@@ -372,7 +372,7 @@ Puerto por defecto: `3020`.
 
 - `GET /health`
 - `GET /health/ready`
-- `POST /approvals/respond`
+- `POST /approvals/respond`: responde `403` si `approver_id` no es un empleado con permiso para esa acción, y `409` si la solicitud ya se cerró. Confía en el `approver_id` recibido: quien tenga `WEBHOOK_AUTH_TOKEN` puede responder por cualquier empleado.
 - `POST /presence/checkin`
 - `POST /presence/checkout`
 - `GET /admin/sessions`

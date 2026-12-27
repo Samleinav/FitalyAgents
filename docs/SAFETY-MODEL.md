@@ -196,12 +196,17 @@ class SafetyGuard {
   //   { allowed: false, reason: 'needs_confirmation' }     ← PROTECTED sin confirmar
   //   { allowed: false, reason: 'needs_approval',          ← RESTRICTED
   //     escalate_to: HumanRole, channels: ChannelConfig[] }
+  //   { allowed: false, reason: 'invalid_input',           ← monto o porcentaje inutilizable
+  //     field: 'amount' | 'percentage', message: string }
 }
 ```
 
+Un monto o porcentaje en texto, negativo o que no es un número se niega siempre. Si el permiso
+depende de ese dato y falta, también, para cualquier rol. Un tool sin nivel de riesgo se niega.
+
 ### Cortocircuito por rol del speaker
 
-Si el **speaker ya tiene el rol requerido**, `SafetyGuard` ejecuta directamente sin pasar por `ApprovalOrchestrator`:
+Si el **speaker ya tiene el permiso**, `SafetyGuard` ejecuta directamente sin pasar por `ApprovalOrchestrator`. En pagos y reembolsos el permiso es un límite asignado que cubra el monto:
 
 ```
 RESTRICTED tool: refund_create, required_role: 'manager'

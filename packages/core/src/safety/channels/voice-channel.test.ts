@@ -137,6 +137,27 @@ describe('VoiceApprovalChannel', () => {
       expect(result).toBeNull()
     })
 
+    it('asks again when the person asked gives an unclear answer', async () => {
+      const prompts: string[] = []
+      bus.subscribe('bus:APPROVAL_VOICE_REQUEST', (event) =>
+        prompts.push((event as { prompt_text: string }).prompt_text),
+      )
+      const request = makeRequest({ params: { order_id: 'o-7' } })
+      await channel.notify(request, makeApprover())
+      const promise = channel.waitForResponse(request, 5_000)
+      const say = (speaker_id: string, text: string) =>
+        bus.publish('bus:SPEECH_FINAL', { session_id: 'session-1', speaker_id, text })
+
+      await say('otra_persona', 'no es posible')
+      await say('emp_carlos', 'no es posible')
+      expect(prompts).toHaveLength(2)
+      expect(prompts[0]).toContain('order_id: o-7')
+      expect(prompts[1]).toContain('No entendí')
+
+      await say('emp_carlos', 'sí, dale')
+      await expect(promise).resolves.toMatchObject({ approved: true })
+    })
+
     it('ignores ambiguous speech (neither yes nor no)', async () => {
       const request = makeRequest()
       const promise = channel.waitForResponse(request, 5_000)

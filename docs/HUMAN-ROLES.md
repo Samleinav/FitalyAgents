@@ -132,8 +132,15 @@ Unknown speakers default to `customer` / `user`.
 2. The required role for the action.
 3. The speaker's approval limits.
 
-If the speaker already has the required role and is within limits, the action executes directly.
-If not, the action escalates to approval.
+If the speaker already has the permission, a `restricted` action executes directly. If not, it
+escalates to approval.
+
+- Payments and refunds need an assigned limit that covers the amount. The limit is the
+  permission: a cashier with `refund_max: 20` may refund up to 20 even if the tool asks for a
+  manager, and without `refund_max` they may refund nothing.
+- Discounts need the required role and `discount_max_pct`.
+- Everything else needs the required role.
+- If the amount or percentage is missing, negative or not a number, nobody has permission.
 
 Examples:
 
@@ -148,6 +155,9 @@ guard.roleHasPermission(profile, 'refund_create', { amount: 80_000 })
 ---
 
 ## Permission matrix
+
+What each role may do on their own authority when the tool is `restricted`, with the default
+limits. A `protected` tool works differently: whoever asked for it confirms it.
 
 | Action                   | user/customer | agent/staff | operator/cashier | supervisor/manager | owner |
 | ------------------------ | :-----------: | :---------: | :--------------: | :----------------: | :---: |
@@ -168,8 +178,8 @@ guard.roleHasPermission(profile, 'refund_create', { amount: 80_000 })
 
 ### Customer requests a payment
 
-`customer` / `user` has no approval permissions.
-The request escalates to an `operator` / `cashier` or higher.
+If the payment tool is `protected`, the customer confirms it: it is their own money.
+If it is `restricted`, the request escalates to an `operator` / `cashier` or higher.
 
 ### Cashier requests a refund
 

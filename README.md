@@ -152,13 +152,17 @@ const decision1 = safetyGuard.evaluate('product_search', {}, speaker)
 const decision2 = safetyGuard.evaluate('order_create', {}, speaker)
 // → { allowed: true, execute: false, action: 'draft' }
 
-// PROTECTED: operator within payment_max → executes directly
+// PROTECTED: whoever asked must confirm it
 const decision3 = safetyGuard.evaluate('payment_process', { amount: 15_000 }, speaker)
-// → { allowed: true, execute: true }
+// → { allowed: false, reason: 'needs_confirmation', prompt: 'Confirm payment of {amount}?' }
 
 // RESTRICTED: operator cannot approve refunds → escalates to supervisor
 const decision4 = safetyGuard.evaluate('refund_create', { amount: 15_000 }, speaker)
 // → { allowed: false, reason: 'needs_approval', escalate_to: 'supervisor', channels: [...] }
+
+// An amount that is text, negative or missing is refused for everybody
+const decision5 = safetyGuard.evaluate('refund_create', { amount: '15000' }, speaker)
+// → { allowed: false, reason: 'invalid_input', field: 'amount', message: '...' }
 ```
 
 ### 3. Start agents
@@ -205,7 +209,7 @@ Five roles, each with configurable limits:
 user → agent → operator → supervisor → owner
 ```
 
-`SafetyGuard` short-circuits approval if the _speaker_ already holds the required role and is within their limits. The speaker _is_ the approval.
+`SafetyGuard` short-circuits approval if the _speaker_ already has the permission: an assigned limit that covers the amount, or the required role when the action has no amount. The speaker _is_ the approval.
 
 ### Layer 3 — Approval channels
 
@@ -216,6 +220,8 @@ When escalation is needed, `ApprovalOrchestrator` coordinates one or more channe
 - **ExternalToolChannel** — HTTP call to an external authorization system (POS, WhatsApp, etc.)
 
 Channels can run in `parallel` (first to respond wins), `sequential` (fallback chain), or `quorum` (N-of-M approvals for high-risk actions).
+
+An answer only counts when it comes from a registered person who may approve that action and that amount, and who did not ask for it. Once approved, the action runs exactly once with the data the approver saw. See [Approval Channels](docs/APPROVAL-CHANNELS.md#who-may-answer).
 
 ---
 

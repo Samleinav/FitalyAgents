@@ -2,6 +2,7 @@ import {
   ExternalToolChannel,
   VoiceApprovalChannel,
   WebhookApprovalChannel,
+  type AcceptResponse,
   type IApprovalChannel,
   type ApprovalRequest,
   type HumanProfile,
@@ -114,8 +115,12 @@ class TrackingApprovalChannel implements IApprovalChannel {
     }
   }
 
-  waitForResponse(request: ApprovalRequest, timeoutMs: number): Promise<ApprovalResponse | null> {
-    return this.deps.inner.waitForResponse(request, timeoutMs)
+  waitForResponse(
+    request: ApprovalRequest,
+    timeoutMs: number,
+    accept?: AcceptResponse,
+  ): Promise<ApprovalResponse | null> {
+    return this.deps.inner.waitForResponse(request, timeoutMs, accept)
   }
 
   cancel(requestId: string): void {

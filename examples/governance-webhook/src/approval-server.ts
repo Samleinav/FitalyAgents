@@ -118,64 +118,52 @@ export function createApprovalServer(bus: IEventBus, config: ApprovalServerConfi
       return
     }
 
-    // POST /approve
-    if (req.method === 'POST' && url.pathname === '/approve') {
-      const body = await readBody(req)
-      let parsed: { request_id: string; approver_id?: string }
+    // POST /approve and POST /reject
+    if (req.method === 'POST' && (url.pathname === '/approve' || url.pathname === '/reject')) {
+      const approved = url.pathname === '/approve'
+      let parsed: { request_id?: string; approver_id?: string; reason?: string }
       try {
-        parsed = JSON.parse(body)
+        parsed = JSON.parse(await readBody(req))
       } catch {
         json(res, 400, { error: 'Invalid JSON' })
         return
       }
 
-      const { request_id, approver_id } = parsed
+      const { request_id, approver_id, reason } = parsed
       if (!request_id || !pending.has(request_id)) {
         json(res, 404, { error: `No pending approval with id: ${request_id}` })
         return
       }
-
-      pending.delete(request_id)
-      await bus.publish('bus:APPROVAL_WEBHOOK_RESPONSE', {
-        event: 'APPROVAL_WEBHOOK_RESPONSE',
-        request_id,
-        approved: true,
-        approver_id: approver_id ?? 'web_approver',
-      })
-
-      console.log(`[approval-server] APPROVED: ${request_id} by ${approver_id ?? 'web_approver'}`)
-      json(res, 200, { ok: true, request_id, action: 'approved' })
-      return
-    }
-
-    // POST /reject
-    if (req.method === 'POST' && url.pathname === '/reject') {
-      const body = await readBody(req)
-      let parsed: { request_id: string; reason?: string }
-      try {
-        parsed = JSON.parse(body)
-      } catch {
-        json(res, 400, { error: 'Invalid JSON' })
+      if (!approver_id) {
+        json(res, 400, { error: 'approver_id is required' })
         return
       }
 
-      const { request_id, reason } = parsed
-      if (!request_id || !pending.has(request_id)) {
-        json(res, 404, { error: `No pending approval with id: ${request_id}` })
+      // The orchestrator decides whether this person may answer. If not, it says so on the
+      // bus and the request stays pending.
+      let counted = true
+      const unsubscribe = bus.subscribe('bus:APPROVAL_RESPONSE_REJECTED', (event) => {
+        if ((event as { request_id: string }).request_id === request_id) counted = false
+      })
+      await bus.publish('bus:APPROVAL_WEBHOOK_RESPONSE', {
+        event: 'APPROVAL_WEBHOOK_RESPONSE',
+        request_id,
+        approved,
+        approver_id,
+        reason: approved ? undefined : (reason ?? 'Rejected via web'),
+      })
+      unsubscribe()
+
+      const action = approved ? 'approved' : 'rejected'
+      if (!counted) {
+        console.log(`[approval-server] IGNORED: ${approver_id} may not answer ${request_id}`)
+        json(res, 403, { error: `${approver_id} may not answer this request` })
         return
       }
 
       pending.delete(request_id)
-      await bus.publish('bus:APPROVAL_WEBHOOK_RESPONSE', {
-        event: 'APPROVAL_WEBHOOK_RESPONSE',
-        request_id,
-        approved: false,
-        approver_id: 'web_approver',
-        reason: reason ?? 'Rejected via web',
-      })
-
-      console.log(`[approval-server] REJECTED: ${request_id}, reason: ${reason ?? 'no reason'}`)
-      json(res, 200, { ok: true, request_id, action: 'rejected' })
+      console.log(`[approval-server] ${action.toUpperCase()}: ${request_id} by ${approver_id}`)
+      json(res, 200, { ok: true, request_id, action })
       return
     }
 

@@ -156,7 +156,12 @@ async function main() {
     return
   }
 
-  if (decision.reason !== 'needs_approval') {
+  if (decision.reason === 'invalid_input') {
+    console.log(`[governance] Denied: ${decision.message}`)
+    return
+  }
+
+  if (decision.reason === 'needs_confirmation') {
     // PROTECTED — would ask the user for confirmation first
     console.log(`[governance] Needs user confirmation: ${decision.prompt ?? ''}`)
     return
@@ -181,7 +186,8 @@ async function main() {
     },
     channels: decision.channels,
     strategy: 'parallel',
-    // The approver that the orchestrator will notify (looked up by the agent in real usage)
+    // The only person who may answer. With several, pass an `approverDirectory` to the
+    // orchestrator instead.
     approver: manager,
   })
 

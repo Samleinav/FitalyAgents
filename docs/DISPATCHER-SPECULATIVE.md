@@ -83,6 +83,9 @@ interface SpeculativeCache {
 
 **Nunca** el dispatcher ejecuta un tool `restricted` o `protected`. Solo registra la intención.
 
+Un resultado o borrador adelantado guarda los datos con los que se hizo (`params`). El agente lo
+reutiliza solo si el LLM pide exactamente los mismos. Si cambian, vuelve a ejecutar el tool.
+
 ### TTL y LRU
 
 ```

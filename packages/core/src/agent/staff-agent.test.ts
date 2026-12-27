@@ -590,6 +590,37 @@ describe('StaffAgent', () => {
       expect(staffCmdEvents).toHaveLength(1)
     })
 
+    it('rejects a tool call with an unusable amount', async () => {
+      const executor = createMockExecutor()
+      const llm = createMockLLM([
+        { type: 'tool_call', id: 'tc_1', name: 'refund_create', input: { amount: '80' } },
+        { type: 'end', stop_reason: 'tool_use' },
+      ])
+      const { agent } = createStaffAgent({
+        llm,
+        executor,
+        safetyGuard: buildSafetyGuard([
+          { name: 'refund_create', safety: 'restricted', required_role: 'manager' },
+        ]),
+        toolRegistry: buildTools({
+          id: 'refund_create',
+          safety: 'restricted',
+          required_role: 'manager',
+        }),
+      })
+
+      for (const text of ['Fitaly, pausa', 'haz un reembolso de 80']) {
+        await fireSpeechFinal(agent, {
+          session_id: 'session-1',
+          text,
+          speaker_id: 'spk_manager',
+          role: 'manager',
+        })
+      }
+
+      expect(executor.execute).not.toHaveBeenCalled()
+    })
+
     it('rejects tool call when staff has insufficient permissions', async () => {
       const bus = new InMemoryBus()
       const staffCmdEvents: unknown[] = []
