@@ -4,6 +4,8 @@ export interface SpeculativeToolResult {
   type: 'tool_result'
   intentId: string
   result: unknown
+  /** The data the tool ran with. The agent reuses the result only if it asks for the same. */
+  params?: unknown
   cachedAt: number
   ttlMs: number
 }
@@ -12,6 +14,8 @@ export interface SpeculativeDraftRef {
   type: 'draft_ref'
   intentId: string
   draftId: string
+  /** The data the draft was made with. */
+  params?: unknown
   cachedAt: number
   ttlMs: number
 }
@@ -45,9 +49,9 @@ export type SpeculativeResult = SpeculativeToolResult | SpeculativeDraftRef | Sp
  * const cache = new SpeculativeCache({ maxEntries: 256 })
  *
  * // On SPEECH_PARTIAL → classifier detects "product_search"
- * cache.set('session-1', 'product_search', { results: [...] }, 30_000)
+ * cache.set('session-1', 'product_search', { results: [...] }, 30_000, { query: 'nike' })
  *
- * // Later, LLM calls product_search → instant result
+ * // Later, LLM calls product_search with the same query → instant result
  * const hit = cache.get('session-1', 'product_search')
  * // → { type: 'tool_result', result: { results: [...] }, ... }
  * ```
@@ -62,14 +66,23 @@ export class SpeculativeCache {
 
   /**
    * Cache a SAFE tool result.
+   *
+   * Pass the `params` it ran with: an entry without them is never reused.
    */
-  set(sessionId: string, intentId: string, result: unknown, ttlMs: number = 30_000): void {
+  set(
+    sessionId: string,
+    intentId: string,
+    result: unknown,
+    ttlMs: number = 30_000,
+    params?: unknown,
+  ): void {
     const key = this.makeKey(sessionId, intentId)
 
     const entry: SpeculativeToolResult = {
       type: 'tool_result',
       intentId,
       result,
+      params,
       cachedAt: Date.now(),
       ttlMs,
     }
@@ -80,13 +93,20 @@ export class SpeculativeCache {
   /**
    * Cache a STAGED draft reference.
    */
-  setDraft(sessionId: string, draftId: string, intentId: string, ttlMs?: number): void {
+  setDraft(
+    sessionId: string,
+    draftId: string,
+    intentId: string,
+    ttlMs?: number,
+    params?: unknown,
+  ): void {
     const key = this.makeKey(sessionId, intentId)
 
     const entry: SpeculativeDraftRef = {
       type: 'draft_ref',
       intentId,
       draftId,
+      params,
       cachedAt: Date.now(),
       ttlMs: ttlMs ?? 300_000, // default: match draft TTL
     }

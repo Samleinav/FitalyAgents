@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { InMemoryBus, InMemoryPresenceManager, InMemorySessionManager } from 'fitalyagents'
+import {
+  ApprovalOrchestrator,
+  InMemoryBus,
+  InMemoryPresenceManager,
+  InMemorySessionManager,
+} from 'fitalyagents'
+import { buildApproverDirectory } from '../bootstrap/approver-directory.js'
 import { buildHttpServer } from './server.js'
 import {
   ApprovalRepository,
@@ -86,6 +92,68 @@ describe('HTTP server', () => {
       vi.unstubAllEnvs()
     }
   })
+
+  it('only accepts approval answers from employees who may give them', async () => {
+    vi.stubEnv('WEBHOOK_AUTH_TOKEN', 'token-123')
+    const { server, dbPath, dir, bus, approvals, employees } = await createServerHarness()
+    const published: unknown[] = []
+    bus.subscribe('bus:APPROVAL_WEBHOOK_RESPONSE', (event) => {
+      published.push(event)
+    })
+    employees.upsert({
+      id: 'mgr',
+      name: 'Ana',
+      role: 'manager',
+      approval_limits: { refund_max: 100 },
+    })
+    employees.upsert({ id: 'cash', name: 'Leo', role: 'cashier', approval_limits: {} })
+    approvals.save({
+      request: {
+        id: 'a-1',
+        draft_id: 'd-1',
+        action: 'refund_create',
+        amount: 90,
+        params: { amount: 90 },
+        session_id: 's',
+        required_role: 'manager',
+        context: {},
+        timeout_ms: 60_000,
+      },
+      channels: [],
+      strategy: 'parallel',
+      state: 'pending',
+      created_at: 1,
+      expires_at: 2,
+      approvers: [],
+    })
+    const respond = async (approver_id: string, request_id = 'a-1') =>
+      (
+        await server.inject({
+          method: 'POST',
+          url: '/approvals/respond',
+          headers: { authorization: 'Bearer token-123' },
+          payload: { request_id, approver_id, approved: true },
+        })
+      ).statusCode
+
+    try {
+      expect(await respond('cualquiera')).toBe(403)
+      expect(await respond('cash')).toBe(403)
+      expect(await respond('mgr', 'otra')).toBe(404)
+      expect(published).toHaveLength(0)
+
+      expect(await respond('mgr')).toBe(200)
+      expect(published).toHaveLength(1)
+
+      approvals.transition('a-1', 'pending', 'approved')
+      expect(await respond('mgr')).toBe(409)
+    } finally {
+      await server.close()
+      closeTestDb(dbPath)
+      await cleanupTempDir(dir)
+      vi.unstubAllEnvs()
+    }
+  })
 })
 
 async function createServerHarness() {
@@ -95,6 +163,8 @@ async function createServerHarness() {
   const bus = new InMemoryBus()
   const presenceManager = new InMemoryPresenceManager({ bus })
   const sessionManager = new InMemorySessionManager()
+  const approvals = new ApprovalRepository(db)
+  const employees = new EmployeeRepository(db)
 
   const server = buildHttpServer({
     config: {
@@ -104,9 +174,14 @@ async function createServerHarness() {
     bus,
     presenceManager,
     sessionManager,
+    approvalOrchestrator: new ApprovalOrchestrator({
+      bus,
+      channelRegistry: new Map(),
+      approverDirectory: buildApproverDirectory(employees, 'store-test'),
+    }),
     repositories: {
-      approvals: new ApprovalRepository(db),
-      employees: new EmployeeRepository(db),
+      approvals,
+      employees,
       sessions: new SessionRepository(db),
     },
     readiness: {
@@ -120,5 +195,8 @@ async function createServerHarness() {
     dbPath,
     dir,
     presenceManager,
+    bus,
+    approvals,
+    employees,
   }
 }

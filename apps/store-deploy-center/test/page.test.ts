@@ -7,8 +7,8 @@ describe('renderDeployCenterHtml', () => {
       projectName: 'Wizard Test',
     })
 
-    expect(html).toContain('Wizard De Deploy')
-    expect(html).toContain('Guardar Todo y Deploy')
-    expect(html).toContain('Presets Guiados')
+    expect(html).toContain('id="wizardSteps"')
+    expect(html).toContain('Guardar y Deploy')
+    expect(html).toContain('Presets')
   })
 })

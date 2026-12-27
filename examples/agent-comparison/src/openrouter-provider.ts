@@ -19,9 +19,7 @@ export class OpenRouterProvider {
   private temperature: number
 
   constructor(options: OpenRouterOptions = {}) {
-    this.apiKey =
-      process.env.OPENROUTER_API_KEY ||
-      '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'
+    this.apiKey = process.env.OPENROUTER_API_KEY ?? ''
     if (!this.apiKey) {
       console.warn('⚠️ OPENROUTER_API_KEY is not set in environment variables! API calls may fail.')
     }

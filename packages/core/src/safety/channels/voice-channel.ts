@@ -1,12 +1,19 @@
 import type { IEventBus, Unsubscribe } from '../../types/index.js'
-import type { IApprovalChannel, ApprovalRequest, ApprovalResponse, HumanProfile } from './types.js'
+import type {
+  AcceptResponse,
+  IApprovalChannel,
+  ApprovalRequest,
+  ApprovalResponse,
+  HumanProfile,
+} from './types.js'
+import { readYesNo } from '../affirmation.js'
 
 /**
  * VoiceApprovalChannel — asks the approver via voice (TTS on the store speaker).
  *
  * Notify: publishes `bus:APPROVAL_VOICE_REQUEST` with a generated prompt.
- * Listen: subscribes to `bus:SPEECH_FINAL` and checks if the speaker
- *         matches the expected approver and said an affirmative/negative word.
+ * Listen: subscribes to `bus:SPEECH_FINAL` and waits for a plain yes or no from somebody
+ *         who may approve. If the person asked gives an unclear answer, asks again.
  */
 export class VoiceApprovalChannel implements IApprovalChannel {
   readonly id: string
@@ -21,6 +28,8 @@ export class VoiceApprovalChannel implements IApprovalChannel {
       timer: ReturnType<typeof setTimeout>
     }
   > = new Map()
+  private readonly asked: Map<string, { approver: HumanProfile; request: ApprovalRequest }> =
+    new Map()
 
   constructor(deps: { bus: IEventBus; id?: string }) {
     this.bus = deps.bus
@@ -28,18 +37,15 @@ export class VoiceApprovalChannel implements IApprovalChannel {
   }
 
   async notify(request: ApprovalRequest, approver: HumanProfile): Promise<void> {
-    const promptText = this.buildPrompt(request, approver)
-
-    await this.bus.publish('bus:APPROVAL_VOICE_REQUEST', {
-      event: 'APPROVAL_VOICE_REQUEST',
-      request_id: request.id,
-      draft_id: request.draft_id,
-      approver_id: approver.id,
-      prompt_text: promptText,
-    })
+    this.asked.set(request.id, { approver, request })
+    await this.ask(request, approver, this.buildPrompt(request, approver))
   }
 
-  waitForResponse(request: ApprovalRequest, timeoutMs: number): Promise<ApprovalResponse | null> {
+  waitForResponse(
+    request: ApprovalRequest,
+    timeoutMs: number,
+    accept?: AcceptResponse,
+  ): Promise<ApprovalResponse | null> {
     return new Promise<ApprovalResponse | null>((resolve) => {
       const timer = setTimeout(() => {
         this.cleanup(request.id)
@@ -50,7 +56,7 @@ export class VoiceApprovalChannel implements IApprovalChannel {
         timer.unref()
       }
 
-      const unsub = this.bus.subscribe('bus:SPEECH_FINAL', (data) => {
+      const unsub = this.bus.subscribe('bus:SPEECH_FINAL', async (data) => {
         const event = data as {
           session_id: string
           text: string
@@ -64,19 +70,28 @@ export class VoiceApprovalChannel implements IApprovalChannel {
           return
         }
 
-        const isAffirmative = this.detectAffirmative(event.text)
-        const isNegative = this.detectNegative(event.text)
+        const answer = readYesNo(event.text)
+        if (answer === 'none') return
+        if (answer === 'unclear') {
+          const asked = this.asked.get(request.id)
+          if (asked?.approver.id === event.speaker_id) {
+            const prompt = this.buildPrompt(asked.request, asked.approver)
+            await this.ask(asked.request, asked.approver, `No entendí. ${prompt} Diga sí o no.`)
+          }
+          return
+        }
 
-        if (!isAffirmative && !isNegative) return
-
-        this.cleanup(request.id)
-        resolve({
-          approved: isAffirmative,
+        const response: ApprovalResponse = {
+          approved: answer === 'yes',
           approver_id: event.speaker_id,
           channel_used: 'voice',
-          reason: isNegative ? event.text : undefined,
+          reason: answer === 'no' ? event.text : undefined,
           timestamp: Date.now(),
-        })
+        }
+        if (accept && !(await accept(response))) return
+
+        this.cleanup(request.id)
+        resolve(response)
       })
 
       this.activeWaits.set(request.id, { resolve, unsub, timer })
@@ -93,34 +108,31 @@ export class VoiceApprovalChannel implements IApprovalChannel {
 
   // ── Private ──────────────────────────────────────────────────────────
 
+  private async ask(
+    request: ApprovalRequest,
+    approver: HumanProfile,
+    promptText: string,
+  ): Promise<void> {
+    await this.bus.publish('bus:APPROVAL_VOICE_REQUEST', {
+      event: 'APPROVAL_VOICE_REQUEST',
+      request_id: request.id,
+      draft_id: request.draft_id,
+      approver_id: approver.id,
+      prompt_text: promptText,
+    })
+  }
+
   private buildPrompt(request: ApprovalRequest, approver: HumanProfile): string {
     const amountStr = request.amount != null ? ` de ₡${request.amount.toLocaleString()}` : ''
-    return `${approver.name}, ¿aprueba ${request.action}${amountStr}?`
-  }
-
-  private detectAffirmative(text: string): boolean {
-    const normalized = text.toLowerCase().trim()
-    const affirmatives = [
-      'sí',
-      'si',
-      'dale',
-      'aprobado',
-      'ok',
-      'confirmo',
-      'yes',
-      'approve',
-      'approved',
-    ]
-    return affirmatives.some((word) => normalized.includes(word))
-  }
-
-  private detectNegative(text: string): boolean {
-    const normalized = text.toLowerCase().trim()
-    const negatives = ['no', 'rechaza', 'no autorizo', 'denegar', 'deny', 'reject', 'rejected']
-    return negatives.some((word) => normalized.includes(word))
+    const details = Object.entries(request.params ?? {})
+      .filter(([key, value]) => key !== 'amount' && value != null)
+      .map(([key, value]) => `${key}: ${typeof value === 'object' ? JSON.stringify(value) : value}`)
+      .join(', ')
+    return `${approver.name}, ¿aprueba ${request.action}${amountStr}${details ? ` (${details})` : ''}?`
   }
 
   private cleanup(requestId: string): void {
+    this.asked.delete(requestId)
     const wait = this.activeWaits.get(requestId)
     if (wait) {
       clearTimeout(wait.timer)

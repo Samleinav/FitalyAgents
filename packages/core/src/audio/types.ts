@@ -6,24 +6,24 @@ import type { IEventBus, Unsubscribe } from '../types/index.js'
  * A unit of audio output to be played in sequence.
  */
 export interface AudioSegment {
-    /** Unique identifier for this segment */
-    segmentId: string
-    /** Text to be spoken (for TTS) */
-    text: string
-    /** Pre-rendered TTS audio URL (skip TTS if provided) */
-    ttsReadyUrl?: string
-    /** Priority: higher-priority segments can jump ahead in the queue */
-    priority: number
+  /** Unique identifier for this segment */
+  segmentId: string
+  /** Text to be spoken (for TTS) */
+  text: string
+  /** Pre-rendered TTS audio URL (skip TTS if provided) */
+  ttsReadyUrl?: string
+  /** Priority: higher-priority segments can jump ahead in the queue */
+  priority: number
 }
 
 /**
  * Result of pushing a segment to the queue.
  */
 export interface PushResult {
-    /** Position in the queue (0-indexed) */
-    position: number
-    /** Segment ID (echo back) */
-    segmentId: string
+  /** Position in the queue (0-indexed) */
+  position: number
+  /** Segment ID (echo back) */
+  segmentId: string
 }
 
 /**
@@ -35,10 +35,7 @@ export type PlaybackState = 'playing' | 'interrupted' | 'idle'
  * Callback invoked when a segment is ready to be played.
  * In production this would trigger TTS + audio output.
  */
-export type OnSegmentReady = (
-    sessionId: string,
-    segment: AudioSegment,
-) => Promise<void>
+export type OnSegmentReady = (sessionId: string, segment: AudioSegment) => Promise<void>
 
 // ── Interface ───────────────────────────────────────────────────────────────
 
@@ -56,38 +53,38 @@ export type OnSegmentReady = (
  * - Pluggable playback callback
  */
 export interface IAudioQueueService {
-    /** Push a segment to the session's audio queue */
-    push(sessionId: string, segment: AudioSegment): Promise<PushResult>
+  /** Push a segment to the session's audio queue */
+  push(sessionId: string, segment: AudioSegment): Promise<PushResult>
 
-    /** Interrupt playback for a session (pause output) */
-    interrupt(sessionId: string): Promise<void>
+  /** Interrupt playback for a session (pause output) */
+  interrupt(sessionId: string): Promise<void>
 
-    /** Resume playback after an interrupt */
-    continue(sessionId: string): Promise<void>
+  /** Resume playback after an interrupt */
+  continue(sessionId: string): Promise<void>
 
-    /** Clear all pending segments for a session */
-    clear(sessionId: string): Promise<void>
+  /** Clear all pending segments for a session */
+  clear(sessionId: string): Promise<void>
 
-    /** Replace a pending segment in the queue */
-    modify(sessionId: string, segmentId: string, newSegment: AudioSegment): Promise<boolean>
+  /** Replace a pending segment in the queue */
+  modify(sessionId: string, segmentId: string, newSegment: AudioSegment): Promise<boolean>
 
-    /** Get the current playback state for a session */
-    getState(sessionId: string): PlaybackState
+  /** Get the current playback state for a session */
+  getState(sessionId: string): PlaybackState
 
-    /** Get all pending segments for a session (in order) */
-    getPending(sessionId: string): AudioSegment[]
+  /** Get all pending segments for a session (in order) */
+  getPending(sessionId: string): AudioSegment[]
 
-    /** Start listening for bus events (BARGE_IN auto-interrupt) */
-    start(): Unsubscribe
+  /** Start listening for bus events (BARGE_IN auto-interrupt) */
+  start(): Unsubscribe
 
-    /** Stop and clean up all sessions */
-    dispose(): void
+  /** Stop and clean up all sessions */
+  dispose(): void
 }
 
 // ── Dependencies ────────────────────────────────────────────────────────────
 
 export interface AudioQueueServiceDeps {
-    bus: IEventBus
-    /** Called when a segment is dequeued and ready for playback */
-    onSegmentReady: OnSegmentReady
+  bus: IEventBus
+  /** Called when a segment is dequeued and ready for playback */
+  onSegmentReady: OnSegmentReady
 }

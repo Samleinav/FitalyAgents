@@ -7,6 +7,7 @@ import type {
   ChannelConfig,
   QuorumConfig,
 } from './channels/types.js'
+import { findInvalidInput, hasPermission } from './permission-rules.js'
 
 export interface SafetyEvaluationContext {
   session_id?: string
@@ -24,20 +25,6 @@ export interface ContextualSafetyInput {
 export type ContextualSafetyResolver = (
   input: ContextualSafetyInput,
 ) => SafetyLevel | null | undefined | Promise<SafetyLevel | null | undefined>
-
-// ── Role hierarchy ────────────────────────────────────────────────────────────
-
-const ROLE_HIERARCHY: Record<HumanRole, number> = {
-  customer: 0,
-  user: 0,
-  staff: 1,
-  agent: 1,
-  cashier: 2,
-  operator: 2,
-  manager: 3,
-  supervisor: 3,
-  owner: 4,
-}
 
 // ── Default limits per role ───────────────────────────────────────────────────
 
@@ -168,6 +155,11 @@ export class SafetyGuard {
         ? { ...tool, safety: contextualSafety }
         : tool
 
+    const invalid = findInvalidInput(action, params, effectiveTool.safety === 'restricted')
+    if (invalid) {
+      return { allowed: false, reason: 'invalid_input', ...invalid }
+    }
+
     switch (effectiveTool.safety) {
       case 'safe':
         return { allowed: true, execute: true }
@@ -186,7 +178,7 @@ export class SafetyGuard {
         const requiredRole = effectiveTool.required_role ?? 'manager'
 
         // Check if speaker has sufficient permissions
-        if (this.roleHasPermissionForTool(speaker, action, params, effectiveTool)) {
+        if (hasPermission(speaker, action, params, effectiveTool)) {
           return { allowed: true, execute: true }
         }
 
@@ -212,66 +204,7 @@ export class SafetyGuard {
     const tool = this.toolConfigs.get(toolName)
     if (!tool) return false
 
-    return this.roleHasPermissionForTool(speaker, toolName, params, tool)
-  }
-
-  private roleHasPermissionForTool(
-    speaker: HumanProfile,
-    toolName: string,
-    params: Record<string, unknown>,
-    tool: ToolSafetyConfig,
-  ): boolean {
-    const limits = speaker.approval_limits
-
-    // Owner can always do everything
-    if (speaker.role === 'owner') return true
-
-    // SAFE and STAGED tools don't require role checks
-    if (tool.safety === 'safe' || tool.safety === 'staged') return true
-
-    // Check specific limits based on tool name
-    const amount = typeof params.amount === 'number' ? params.amount : 0
-    const percentage = typeof params.percentage === 'number' ? params.percentage : 0
-
-    // Payment checks — any role with payment_max can process
-    if (toolName.includes('payment')) {
-      return (limits.payment_max ?? 0) >= amount
-    }
-
-    // Refund checks — needs role hierarchy + refund_max
-    if (toolName.includes('refund')) {
-      return (limits.refund_max ?? 0) >= amount
-    }
-
-    // Discount checks — needs role hierarchy + discount_max_pct
-    if (toolName.includes('discount')) {
-      const requiredRole = tool.required_role ?? 'manager'
-      if (ROLE_HIERARCHY[speaker.role] < ROLE_HIERARCHY[requiredRole]) return false
-      return (limits.discount_max_pct ?? 0) >= percentage
-    }
-
-    // Price override
-    if (toolName.includes('price_override')) {
-      const requiredRole = tool.required_role ?? 'manager'
-      if (ROLE_HIERARCHY[speaker.role] < ROLE_HIERARCHY[requiredRole]) return false
-      return limits.can_override_price === true
-    }
-
-    // Inventory adjustment
-    if (toolName.includes('inventory')) {
-      const requiredRole = tool.required_role ?? 'manager'
-      if (ROLE_HIERARCHY[speaker.role] < ROLE_HIERARCHY[requiredRole]) return false
-      return limits.can_adjust_inventory === true
-    }
-
-    // For RESTRICTED tools without specific limit checks, use role hierarchy
-    if (tool.safety === 'restricted') {
-      const requiredRole = tool.required_role ?? 'manager'
-      return ROLE_HIERARCHY[speaker.role] >= ROLE_HIERARCHY[requiredRole]
-    }
-
-    // PROTECTED tools without specific limit checks → allowed (client confirms)
-    return true
+    return hasPermission(speaker, toolName, params, tool)
   }
 
   /**

@@ -198,9 +198,11 @@
     }
 
     // ── Actions ───────────────────────────────────────────────────────────────
+    const approverIdFor = (requestId) =>
+      document.getElementById(`approver-${requestId}`)?.value?.trim()
+
     async function approve(requestId) {
-      const input = document.getElementById(`approver-${requestId}`)
-      const approverId = input?.value?.trim() || 'web_approver'
+      const approverId = approverIdFor(requestId)
 
       try {
         const res = await fetch('/approve', {
@@ -230,7 +232,11 @@
         const res = await fetch('/reject', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ request_id: requestId, reason }),
+          body: JSON.stringify({
+            request_id: requestId,
+            approver_id: approverIdFor(requestId),
+            reason,
+          }),
         })
 
         if (!res.ok) {

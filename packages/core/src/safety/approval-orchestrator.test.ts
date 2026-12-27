@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { InMemoryBus } from '../bus/in-memory-bus.js'
 import { InMemoryPresenceManager } from '../presence/in-memory-presence-manager.js'
 import { ApprovalOrchestrator } from './approval-orchestrator.js'
+import { InMemoryApproverDirectory } from './approver-directory.js'
+import { WebhookApprovalChannel } from './channels/webhook-channel.js'
 import type { IEventBus } from '../types/index.js'
 import type {
   IApprovalChannel,
@@ -115,6 +117,12 @@ function makeApprover(): HumanProfile {
     approval_limits: { refund_max: 100_000 },
   }
 }
+
+/** Carlos is asked; Maria may also answer because she is registered. */
+const managers = new InMemoryApproverDirectory([
+  makeApprover(),
+  { ...makeApprover(), id: 'emp_maria', name: 'Maria' },
+])
 
 describe('ApprovalOrchestrator', () => {
   let bus: IEventBus
@@ -301,6 +309,7 @@ describe('ApprovalOrchestrator', () => {
 
       const orchestrator = new ApprovalOrchestrator({
         bus,
+        approverDirectory: managers,
         channelRegistry: new Map([
           ['voice', voiceChannel],
           ['webhook', webhookChannel],
@@ -351,6 +360,7 @@ describe('ApprovalOrchestrator', () => {
 
       const orchestrator = new ApprovalOrchestrator({
         bus,
+        approverDirectory: managers,
         channelRegistry: new Map([
           ['voice', voiceChannel],
           ['webhook', webhookChannel],
@@ -396,6 +406,7 @@ describe('ApprovalOrchestrator', () => {
 
       const orchestrator = new ApprovalOrchestrator({
         bus,
+        approverDirectory: managers,
         channelRegistry: new Map([
           ['voice', voiceChannel],
           ['webhook', webhookChannel],
@@ -440,6 +451,7 @@ describe('ApprovalOrchestrator', () => {
 
       const orchestrator = new ApprovalOrchestrator({
         bus,
+        approverDirectory: managers,
         channelRegistry: new Map([
           ['voice', voiceChannel],
           ['webhook', webhookChannel],
@@ -520,6 +532,7 @@ describe('ApprovalOrchestrator', () => {
 
       const orchestrator = new ApprovalOrchestrator({
         bus,
+        approverDirectory: managers,
         channelRegistry: new Map([
           ['voice', voiceChannel],
           ['webhook', webhookChannel],
@@ -1065,6 +1078,193 @@ describe('ApprovalOrchestrator', () => {
       expect(result!.channel_used).toBe('voice')
 
       orchestrator.dispose()
+    })
+  })
+
+  // ── who may answer ─────────────────────────────────────────────────
+
+  describe('who may answer', () => {
+    const webhook = [{ type: 'webhook' as const, timeout_ms: 1_000 }]
+
+    function start(deps: Partial<ConstructorParameters<typeof ApprovalOrchestrator>[0]> = {}) {
+      const orchestrator = new ApprovalOrchestrator({
+        bus,
+        channelRegistry: new Map([['webhook', new WebhookApprovalChannel({ bus })]]),
+        ...deps,
+      })
+      const answer = (approver_id: string, request_id = 'req_001') =>
+        bus.publish('bus:APPROVAL_WEBHOOK_RESPONSE', { request_id, approver_id, approved: true })
+      return { orchestrator, answer }
+    }
+
+    it('without a directory, only the person it was asked to may answer', async () => {
+      const { orchestrator, answer } = start()
+      const result = orchestrator.orchestrate(makeRequest(), webhook, 'parallel', makeApprover())
+
+      await vi.advanceTimersByTimeAsync(1)
+      await answer('cualquiera')
+      await answer('emp_carlos')
+
+      await expect(result).resolves.toMatchObject({ approver_id: 'emp_carlos' })
+    })
+
+    it('ignores a manager from another store', async () => {
+      const { orchestrator, answer } = start({
+        approverDirectory: new InMemoryApproverDirectory([
+          { ...makeApprover(), id: 'otra_sucursal', store_id: 'store_002' },
+          makeApprover(),
+        ]),
+      })
+      const request = makeRequest({ context: { store_id: 'store_001' } })
+      const result = orchestrator.orchestrate(request, webhook, 'parallel')
+
+      await vi.advanceTimersByTimeAsync(1)
+      await answer('otra_sucursal')
+      await answer('emp_carlos')
+
+      await expect(result).resolves.toMatchObject({ approver_id: 'emp_carlos' })
+    })
+
+    it('never approves through a channel that skips the check', async () => {
+      const careless = createMockChannel(
+        'webhook',
+        { approved: true, approver_id: 'cualquiera', channel_used: 'webhook', timestamp: 0 },
+        0,
+      )
+      const { orchestrator } = start({
+        channelRegistry: new Map([['webhook', careless]]),
+        approverDirectory: managers,
+      })
+
+      await expect(orchestrator.orchestrate(makeRequest(), webhook)).resolves.toBeNull()
+    })
+
+    it('does not count an answer it cannot look up', async () => {
+      const { orchestrator, answer } = start({
+        approverDirectory: {
+          find: () => Promise.reject(new Error('base de datos caída')),
+          list: () => [makeApprover()],
+        },
+      })
+      const rejected = vi.fn()
+      bus.subscribe('bus:APPROVAL_RESPONSE_REJECTED', rejected)
+      const result = orchestrator.orchestrate(makeRequest(), webhook)
+
+      await vi.advanceTimersByTimeAsync(1)
+      await answer('emp_carlos')
+      await vi.advanceTimersByTimeAsync(1_000)
+
+      await expect(result).resolves.toBeNull()
+      expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ reason: 'lookup_failed' }))
+    })
+
+    it('does not ask somebody who is present but not registered', async () => {
+      const presenceManager = new InMemoryPresenceManager()
+      addPresentManager(presenceManager, 'no_registrado')
+      addPresentManager(presenceManager, 'emp_maria')
+      const { orchestrator, answer } = start({ presenceManager, approverDirectory: managers })
+      const asked: string[] = []
+      bus.subscribe('bus:APPROVAL_WEBHOOK_REQUEST', (event) =>
+        asked.push((event as { approver_id: string }).approver_id),
+      )
+      const result = orchestrator.orchestrate(makeRequest(), webhook)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(asked).toEqual(['emp_maria'])
+      await answer('emp_maria')
+      await expect(result).resolves.toMatchObject({ approved: true })
+    })
+
+    it('explains why an answer would not count', async () => {
+      const { orchestrator } = start({ approverDirectory: managers })
+      const request = makeRequest({ requester_id: 'emp_carlos' })
+
+      await expect(orchestrator.checkApprover(request, 'cualquiera')).resolves.toBe(
+        'not_registered',
+      )
+      await expect(orchestrator.checkApprover(request, 'emp_carlos')).resolves.toBe('not_allowed')
+      await expect(orchestrator.checkApprover(request, 'emp_maria')).resolves.toBeNull()
+    })
+
+    it('applies individual limits when the strategy is not a quorum', async () => {
+      const { orchestrator, answer } = start({
+        approverDirectory: new InMemoryApproverDirectory([
+          { ...makeApprover(), id: 'limite_bajo', approval_limits: { refund_max: 50 } },
+          makeApprover(),
+          { ...makeApprover(), id: 'emp_maria' },
+        ]),
+      })
+      const request = makeRequest({ quorum: { required: 2, eligible_roles: ['manager'] } })
+      const result = orchestrator.orchestrate(request, webhook, 'parallel')
+
+      await vi.advanceTimersByTimeAsync(1) // Carlos is asked, and Maria answers
+      await answer('limite_bajo')
+      await answer('emp_maria')
+
+      await expect(result).resolves.toMatchObject({ approver_id: 'emp_maria' })
+    })
+
+    it('asks about the next request as soon as the only approver is free', async () => {
+      const presenceManager = new InMemoryPresenceManager()
+      addPresentManager(presenceManager, 'emp_carlos')
+      const { orchestrator, answer } = start({ presenceManager })
+      const asked: string[] = []
+      bus.subscribe('bus:APPROVAL_WEBHOOK_REQUEST', (event) =>
+        asked.push((event as { request_id: string }).request_id),
+      )
+      const first = orchestrator.orchestrate(makeRequest({ id: 'uno' }), webhook)
+      const second = orchestrator.orchestrate(makeRequest({ id: 'dos' }), webhook)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(asked).toEqual(['uno'])
+      await answer('emp_carlos', 'uno')
+      await first
+      await vi.advanceTimersByTimeAsync(1)
+      expect(asked).toEqual(['uno', 'dos'])
+      await answer('emp_carlos', 'dos')
+
+      await expect(second).resolves.toMatchObject({ approved: true })
+    })
+
+    it('does not count the requester in a quorum', async () => {
+      const { orchestrator } = start({ approverDirectory: managers })
+      const request = makeRequest({ quorum: { required: 2, eligible_roles: ['manager'] } })
+
+      await expect(orchestrator.canBeApproved(request)).resolves.toBe(true)
+      await expect(
+        orchestrator.canBeApproved({ ...request, requester_id: 'emp_maria' }),
+      ).resolves.toBe(false)
+    })
+
+    it('in a quorum, one person cannot answer for another', async () => {
+      const { orchestrator, answer } = start({ approverDirectory: managers })
+      const asked: string[] = []
+      bus.subscribe('bus:APPROVAL_WEBHOOK_REQUEST', (event) =>
+        asked.push((event as { request_id: string }).request_id),
+      )
+      const request = makeRequest({ quorum: { required: 2, eligible_roles: ['manager'] } })
+      const result = orchestrator.orchestrate(request, webhook, 'quorum')
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(asked).toHaveLength(2)
+      for (const id of asked) await answer('emp_carlos', id)
+      await vi.advanceTimersByTimeAsync(1)
+      await answer('emp_maria', asked.find((id) => id.includes('emp_maria'))!)
+
+      await expect(result).resolves.toMatchObject({ approvers: ['emp_carlos', 'emp_maria'] })
+    })
+
+    it('gives up a queued request when it expires', async () => {
+      const presenceManager = new InMemoryPresenceManager()
+      const { orchestrator } = start({ presenceManager })
+      const timeout = vi.fn()
+      bus.subscribe('bus:ORDER_APPROVAL_TIMEOUT', timeout)
+      const result = orchestrator.orchestrate(makeRequest({ timeout_ms: 5_000 }), webhook)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+
+      await expect(result).resolves.toBeNull()
+      expect(timeout).toHaveBeenCalledTimes(1)
     })
   })
 })

@@ -1,5 +1,11 @@
 import type { IEventBus, Unsubscribe } from '../../types/index.js'
-import type { IApprovalChannel, ApprovalRequest, ApprovalResponse, HumanProfile } from './types.js'
+import type {
+  AcceptResponse,
+  IApprovalChannel,
+  ApprovalRequest,
+  ApprovalResponse,
+  HumanProfile,
+} from './types.js'
 
 export interface ExternalToolChannelConfig {
   url: string
@@ -59,6 +65,7 @@ export class ExternalToolChannel implements IApprovalChannel {
       draft_id: request.draft_id,
       action: request.action,
       amount: request.amount,
+      params: request.params,
       session_id: request.session_id,
       required_role: request.required_role,
       timeout_ms: request.timeout_ms,
@@ -79,7 +86,11 @@ export class ExternalToolChannel implements IApprovalChannel {
     })
   }
 
-  waitForResponse(request: ApprovalRequest, timeoutMs: number): Promise<ApprovalResponse | null> {
+  waitForResponse(
+    request: ApprovalRequest,
+    timeoutMs: number,
+    accept?: AcceptResponse,
+  ): Promise<ApprovalResponse | null> {
     return new Promise<ApprovalResponse | null>((resolve) => {
       const timer = setTimeout(() => {
         this.cleanup(request.id)
@@ -90,7 +101,7 @@ export class ExternalToolChannel implements IApprovalChannel {
         timer.unref()
       }
 
-      const unsub = this.bus.subscribe('bus:APPROVAL_EXTERNAL_RESPONSE', (data) => {
+      const unsub = this.bus.subscribe('bus:APPROVAL_EXTERNAL_RESPONSE', async (data) => {
         const event = data as {
           request_id: string
           approved: boolean
@@ -100,14 +111,17 @@ export class ExternalToolChannel implements IApprovalChannel {
 
         if (event.request_id !== request.id) return
 
-        this.cleanup(request.id)
-        resolve({
-          approved: event.approved,
+        const response: ApprovalResponse = {
+          approved: event.approved === true,
           approver_id: event.approver_id,
           channel_used: 'external_tool',
           reason: event.reason,
           timestamp: Date.now(),
-        })
+        }
+        if (accept && !(await accept(response))) return
+
+        this.cleanup(request.id)
+        resolve(response)
       })
 
       this.activeWaits.set(request.id, { resolve, unsub, timer })

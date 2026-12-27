@@ -223,10 +223,16 @@ const renderer = new AIRIRenderer({ url: 'ws://localhost:6006' })
 
 - `InMemoryDraftStore` manages staged actions with TTL, rollback, confirm, and cancel
 - `ApprovalOrchestrator` coordinates voice, webhook, external, sequential, parallel, and quorum approvals
+- `InMemoryApproverDirectory` says who may answer an approval and up to which limits
+- `InteractionAgent` runs an approved action once, and `resumePendingApprovals()` picks up what a restart left open
 - `InMemoryPresenceManager` tracks available, busy, offline, and on-break humans for same-or-higher-role approval routing
 
 ```ts
-import { ApprovalOrchestrator, InMemoryPresenceManager } from 'fitalyagents'
+import {
+  ApprovalOrchestrator,
+  InMemoryApproverDirectory,
+  InMemoryPresenceManager,
+} from 'fitalyagents'
 import type { ApprovalRequest } from 'fitalyagents'
 
 const presenceManager = new InMemoryPresenceManager({ bus })
@@ -236,6 +242,7 @@ const approvals = new ApprovalOrchestrator({
   bus,
   channelRegistry,
   presenceManager,
+  approverDirectory: new InMemoryApproverDirectory(employees),
 })
 
 const request: ApprovalRequest = {
@@ -253,13 +260,7 @@ const request: ApprovalRequest = {
   },
 }
 
-await approvals.orchestrate(request, [{ type: 'webhook', timeout_ms: 60_000 }], 'quorum', {
-  id: 'fallback_manager',
-  name: 'Fallback Manager',
-  role: 'manager',
-  store_id: 'store_001',
-  approval_limits: {},
-})
+await approvals.orchestrate(request, [{ type: 'webhook', timeout_ms: 60_000 }], 'quorum')
 ```
 
 ## Docs

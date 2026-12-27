@@ -187,11 +187,15 @@ const dispatcher = new NodeDispatcher({
     }
     return null
   },
-  speculativeExecutor: async (intentId, sessionId) => {
-    return { intentId, sessionId, prefetched: true }
+  speculativeExecutor: async (intentId, sessionId, text) => {
+    const params = { query: text }
+    return { params, result: await searchProducts(params) }
   },
 })
 ```
+
+Return the `params` the tool ran with. The agent reuses the result only when the LLM asks for
+exactly the same data; otherwise it runs the tool again.
 
 The speculative thresholds exported by the package are:
 

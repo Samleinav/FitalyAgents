@@ -73,6 +73,25 @@ describe('SafetyGuard', () => {
       expect(decision).toEqual({ allowed: true, execute: true })
     })
 
+    it.each([
+      ['refund_create', { amount: '15000' }, 'amount'],
+      ['refund_create', { amount: -5 }, 'amount'],
+      ['refund_create', { amount: Infinity }, 'amount'],
+      ['refund_create', {}, 'amount'],
+      ['discount_apply', {}, 'percentage'],
+      ['discount_apply', { percentage: '10' }, 'percentage'],
+      ['payment_process', { amount: '15000' }, 'amount'],
+      ['order_create', { amount: -1 }, 'amount'],
+    ])('refuses %s with %j and names the field', (action, params, field) => {
+      for (const role of ['customer', 'manager', 'owner'] as const) {
+        expect(guard.evaluate(action, params, makeProfile({ role }))).toMatchObject({
+          allowed: false,
+          reason: 'invalid_input',
+          field,
+        })
+      }
+    })
+
     it('returns allowed+draft for STAGED tools', () => {
       const customer = makeProfile({ role: 'customer' })
       const decision = guard.evaluate('order_create', {}, customer)
@@ -353,6 +372,23 @@ describe('SafetyGuard', () => {
       expect(guard.roleHasPermission(customer, 'payment_process', { amount: 1 })).toBe(false)
       expect(guard.roleHasPermission(customer, 'refund_create', { amount: 1 })).toBe(false)
     })
+
+    it('has no permission without an assigned limit, whatever the amount', () => {
+      const cashier = makeProfile({ role: 'cashier' })
+      expect(guard.roleHasPermission(cashier, 'refund_create', { amount: 0 })).toBe(false)
+      expect(guard.roleHasPermission(cashier, 'refund_create', { amount: 1 })).toBe(false)
+    })
+
+    it.each([[{}], [{ amount: '10' }], [{ amount: -5 }], [{ amount: Number.NaN }]])(
+      'gives nobody permission over an unusable amount: %j',
+      (params) => {
+        for (const role of ['customer', 'cashier', 'manager', 'owner'] as const) {
+          expect(guard.roleHasPermission(makeProfile({ role }), 'refund_create', params)).toBe(
+            false,
+          )
+        }
+      },
+    )
 
     it('SAFE tools are allowed for anyone', () => {
       const customer = makeProfile({ role: 'customer' })

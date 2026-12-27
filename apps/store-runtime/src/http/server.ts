@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import type {
+  ApprovalOrchestrator,
   IEventBus,
   InMemoryPresenceManager,
   InMemorySessionManager,
@@ -18,6 +19,7 @@ export async function startHttpServer(deps: {
   bus: IEventBus
   presenceManager: InMemoryPresenceManager
   sessionManager: InMemorySessionManager
+  approvalOrchestrator: ApprovalOrchestrator
   repositories: {
     approvals: ApprovalRepository
     employees: EmployeeRepository
@@ -39,6 +41,7 @@ export function buildHttpServer(deps: {
   bus: IEventBus
   presenceManager: InMemoryPresenceManager
   sessionManager: InMemorySessionManager
+  approvalOrchestrator: ApprovalOrchestrator
   repositories: {
     approvals: ApprovalRepository
     employees: EmployeeRepository
@@ -89,10 +92,23 @@ export function buildHttpServer(deps: {
       return { ok: false, error: 'Invalid approval response payload' }
     }
 
-    const approval = deps.repositories.approvals.findById(body.request_id)
+    // In a quorum each approver answers their own copy: "<id>:quorum:<approver>:<channel>"
+    const approval = deps.repositories.approvals.get(body.request_id.split(':quorum:')[0]!)
     if (!approval) {
       reply.code(404)
       return { ok: false, error: 'Approval request not found' }
+    }
+    if (approval.state !== 'pending') {
+      reply.code(409)
+      return { ok: false, error: 'Approval request already closed' }
+    }
+    const problem = await deps.approvalOrchestrator.checkApprover(
+      approval.request,
+      body.approver_id,
+    )
+    if (problem) {
+      reply.code(403)
+      return { ok: false, error: `This person cannot answer the request: ${problem}` }
     }
 
     const payload = {

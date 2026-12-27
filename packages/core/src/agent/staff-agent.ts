@@ -430,10 +430,9 @@ export class StaffAgent extends StreamAgent {
       session_id: sessionId,
     })
 
-    if (!decision.allowed && 'reason' in decision && decision.reason === 'needs_approval') {
-      // Staff doesn't have sufficient permissions — reject silently
-      return
-    }
+    // The staff member's own order is the confirmation. Anything else that is not allowed
+    // (missing permissions, unusable data) is rejected silently.
+    if (!decision.allowed && decision.reason !== 'needs_confirmation') return
 
     // Execute the tool
     try {

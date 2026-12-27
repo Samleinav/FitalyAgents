@@ -1,6 +1,7 @@
 import {
   AIRIRenderer,
   AmbientAgent,
+  type ApprovalOrchestrator,
   AvatarAgent,
   ContextBuilderAgent,
   type IEventBus,
@@ -11,6 +12,8 @@ import {
   UIAgent,
   TargetGroupBridge,
   type IAgent,
+  type IApprovalStore,
+  type IApproverDirectory,
   type InMemoryContextStore,
   type InMemoryPresenceManager,
   type InMemorySessionManager,
@@ -19,7 +22,6 @@ import {
 import type { IMemoryStore, MemoryScopeResolver } from '@fitalyagents/dispatcher'
 import type { StoreConfig } from '../config/schema.js'
 import type { SessionBoundLLM } from '../providers/llm/types.js'
-import type { PersistentApprovalOrchestrator } from '../bootstrap/persistent-approval-orchestrator.js'
 import type { PersistentDraftStore } from '../bootstrap/persistent-draft-store.js'
 import { buildSpeakerSessionId } from '../bootstrap/speaker-session.js'
 import type { TtsStreamService } from '../bootstrap/tts-stream.js'
@@ -46,7 +48,9 @@ export function buildAgents(deps: {
   presenceManager: InMemoryPresenceManager
   safetyGuard: SafetyGuard
   draftStore: PersistentDraftStore
-  approvalOrchestrator: PersistentApprovalOrchestrator
+  approvalOrchestrator: ApprovalOrchestrator
+  approvalStore: IApprovalStore
+  approverDirectory: IApproverDirectory
   toolRegistry: ToolRegistry
   ttsStream: TtsStreamService
   sessionRepository: SessionRepository
@@ -65,6 +69,8 @@ export function buildAgents(deps: {
     safetyGuard: deps.safetyGuard,
     draftStore: deps.draftStore,
     approvalOrchestrator: deps.approvalOrchestrator,
+    approvalStore: deps.approvalStore,
+    approverDirectory: deps.approverDirectory,
     systemPrompt: buildRetailSystemPrompt(deps.config),
     ttsCallback: (text, sessionId) => {
       void deps.ttsStream.handleTextChunk(sessionId, text)

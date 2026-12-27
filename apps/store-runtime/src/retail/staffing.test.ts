@@ -139,4 +139,24 @@ describe('retail staffing', () => {
       true,
     )
   })
+
+  it('approves nothing when the amount is missing, invalid or has no assigned limit', () => {
+    const policies = createBaseConfig().policies
+    const cashier = { role: 'cashier' as const, approval_limits: { refund_max: 25 } }
+    const noLimits = { role: 'cashier' as const, approval_limits: {} }
+    const owner = { role: 'owner' as const, approval_limits: {} }
+
+    for (const amount of [undefined, -1, Number.NaN, '10' as unknown as number]) {
+      for (const action of ['refund_create', 'payment_void']) {
+        expect(canEmployeeApproveRetailAction(cashier, { action, amount }, policies)).toBe(false)
+        expect(canEmployeeApproveRetailAction(owner, { action, amount }, policies)).toBe(false)
+      }
+    }
+    expect(
+      canEmployeeApproveRetailAction(noLimits, { action: 'refund_create', amount: 0 }, policies),
+    ).toBe(false)
+    expect(
+      canEmployeeApproveRetailAction(cashier, { action: 'refund_create', amount: 25 }, policies),
+    ).toBe(true)
+  })
 })

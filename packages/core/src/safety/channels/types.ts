@@ -1,5 +1,6 @@
 import type { IEventBus } from '../../types/index.js'
 import type { IPresenceManager } from '../../presence/types.js'
+import type { IApproverDirectory } from '../approver-directory.js'
 
 // Safety levels
 
@@ -72,6 +73,10 @@ export interface ApprovalRequest {
   context: Record<string, unknown>
   timeout_ms: number
   quorum?: QuorumConfig
+  /** Everything the action will run with. Shown to the approver. */
+  params?: Record<string, unknown>
+  /** Who asked for the action. They can never approve it. */
+  requester_id?: string
 }
 
 export interface ApprovalResponse {
@@ -94,6 +99,9 @@ export interface ChannelConfig {
   }
 }
 
+/** Whether an answer counts: it comes from a registered person allowed to approve. */
+export type AcceptResponse = (response: ApprovalResponse) => Promise<boolean>
+
 /**
  * IApprovalChannel - interface for approval channels.
  *
@@ -113,8 +121,14 @@ export interface IApprovalChannel {
    * Wait for the approver's response on this channel.
    * Resolves with ApprovalResponse if they respond before timeout.
    * Resolves with null if timeout expires.
+   *
+   * When `accept` says no, discard that answer and keep listening until the timeout.
    */
-  waitForResponse(request: ApprovalRequest, timeoutMs: number): Promise<ApprovalResponse | null>
+  waitForResponse(
+    request: ApprovalRequest,
+    timeoutMs: number,
+    accept?: AcceptResponse,
+  ): Promise<ApprovalResponse | null>
 
   /**
    * Cancel the active wait (called when another channel already responded).
@@ -130,6 +144,12 @@ export type SafetyDecision =
   | { allowed: false; reason: 'needs_confirmation'; prompt?: string }
   | {
       allowed: false
+      reason: 'invalid_input'
+      field: 'amount' | 'percentage'
+      message: string
+    }
+  | {
+      allowed: false
       reason: 'needs_approval'
       escalate_to: HumanRole
       channels: ChannelConfig[]
@@ -142,5 +162,7 @@ export interface ApprovalOrchestratorDeps {
   bus: IEventBus
   channelRegistry: Map<string, IApprovalChannel>
   presenceManager?: IPresenceManager
+  /** Who may answer. Recommended: without it, only people present are known. */
+  approverDirectory?: IApproverDirectory
   defaultTimeoutMs?: number
 }
